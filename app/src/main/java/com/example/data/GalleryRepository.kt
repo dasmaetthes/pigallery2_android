@@ -225,10 +225,88 @@ class GalleryRepository(private val database: AppDatabase) {
         }
     }
 
+    suspend fun getDateYearSummaries(scopeRoot: String): List<com.example.data.database.DateBucketEntity> {
+        return try {
+            database.dateBucketDao().getNonEmptyYearSummaries(scopeRoot)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    suspend fun getAllDateYearBuckets(scopeRoot: String): List<com.example.data.database.DateBucketEntity> {
+        return try {
+            database.dateBucketDao().getAllYearBuckets(scopeRoot)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    suspend fun getDateMonthSummaries(scopeRoot: String, year: Int): List<com.example.data.database.DateBucketEntity> {
+        return try {
+            database.dateBucketDao().getNonEmptyMonthSummaries(scopeRoot, year)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    suspend fun getAllDateMonthBuckets(scopeRoot: String, year: Int): List<com.example.data.database.DateBucketEntity> {
+        return try {
+            database.dateBucketDao().getAllMonthBuckets(scopeRoot, year)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    suspend fun getDateBucket(scopeRoot: String, year: Int, month: Int): com.example.data.database.DateBucketEntity? {
+        return try {
+            database.dateBucketDao().getBucket(scopeRoot, year, month)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun saveDateBucket(bucket: com.example.data.database.DateBucketEntity) {
+        try {
+            database.dateBucketDao().upsertBucket(bucket)
+        } catch (_: Exception) {
+            // Safe ignore on local cache write
+        }
+    }
+
+    suspend fun saveDateBuckets(buckets: List<com.example.data.database.DateBucketEntity>) {
+        if (buckets.isEmpty()) return
+        try {
+            database.dateBucketDao().upsertBuckets(buckets)
+        } catch (_: Exception) {
+            // Safe ignore on local cache write
+        }
+    }
+
+    suspend fun reconcileDateMedia(previousMedia: List<ApiMedia>, freshMedia: List<ApiMedia>) {
+        try {
+            val freshEntities = freshMedia.map { mapMediaToEntity(it) }
+            val freshIds = freshEntities.mapTo(HashSet(freshEntities.size)) { it.id }
+            val removedIds = previousMedia
+                .map { mapMediaToEntity(it).id }
+                .filter { it !in freshIds }
+                .distinct()
+
+            removedIds.chunked(500).forEach { chunk ->
+                database.mediaDao().deleteMediaByIds(chunk)
+            }
+            freshEntities.chunked(500).forEach { chunk ->
+                database.mediaDao().insertMedia(chunk)
+            }
+        } catch (_: Exception) {
+            // Prevent fatal crash on SQLite write/disk failure
+        }
+    }
+
     suspend fun clearAllCache() {
         try {
             database.mediaDao().clearAllMedia()
             database.directoryDao().clearAllDirectories()
+            database.dateBucketDao().clearAllBuckets()
         } catch (e: Exception) {
             // Prevent fatal crash
         }

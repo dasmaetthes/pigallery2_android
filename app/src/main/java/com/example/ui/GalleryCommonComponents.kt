@@ -1,7 +1,9 @@
 package com.example.ui
 
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -211,25 +213,33 @@ fun Modifier.tvFocus(
     var isFocused by remember { mutableStateOf(false) }
 
     val focusScale by animateFloatAsState(
-        targetValue = if (isTv && scaleOnFocus && isFocused) 1.035f else 1f,
+        targetValue = if (isTv && scaleOnFocus && isFocused) 1.045f else 1f,
+        animationSpec = spring(
+            dampingRatio = 0.78f,
+            stiffness = Spring.StiffnessMediumLow
+        ),
         label = "tvFocusScale"
     )
-    val borderWidth = if (isTv) 3.dp else 4.dp
     val borderColor = MaterialTheme.colorScheme.primary
-    val borderModifier = if (showBorder && isFocused) {
-        Modifier.border(borderWidth, borderColor, shape)
+    val borderModifier = if (isTv && showBorder && isFocused) {
+        Modifier.border(3.dp, borderColor, shape)
     } else {
         Modifier
     }
-
-    this
-        .zIndex(if (isTv && isFocused) 1f else 0f)
-        .graphicsLayer {
+    val scaleModifier = if (isTv && scaleOnFocus) {
+        Modifier.graphicsLayer {
             scaleX = focusScale
             scaleY = focusScale
             this.shape = shape
             clip = true
         }
+    } else {
+        Modifier
+    }
+
+    this
+        .zIndex(if (isTv && isFocused) 2f else 0f)
+        .then(scaleModifier)
         .onFocusChanged { isFocused = it.hasFocus }
         .then(borderModifier)
 }
@@ -447,7 +457,6 @@ fun DateQuickJumpBar(
     availableYears: List<Int>,
     getMonthName: (Int) -> String,
     onJumpToDate: (year: Int?, month: Int?) -> Unit,
-    onSearchInPeriod: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val selectedYear = remember(currentPath) {
@@ -675,31 +684,6 @@ fun DateQuickJumpBar(
                         )
                     }
                 }
-            }
-        }
-
-        if (selectedYear != null) {
-            item(key = "search_in_period_chip") {
-                AssistChip(
-                    onClick = onSearchInPeriod,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .tvFocus(shape = RoundedCornerShape(8.dp))
-                        .testTag("date_search_in_period_chip"),
-                    label = {
-                        Text(
-                            text = stringResource(R.string.search_in_period),
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Default.Search,
-                            contentDescription = stringResource(R.string.search_in_period),
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                )
             }
         }
     }

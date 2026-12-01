@@ -192,8 +192,20 @@ fun LoginScreen(
                         OutlinedTextField(
                             value = serverUrl,
                             onValueChange = { serverUrl = it },
-                            label = { Text(stringResource(R.string.primary_server_url)) },
-                            placeholder = { Text(stringResource(R.string.primary_server_placeholder)) },
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.primary_server_url),
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                )
+                            },
+                            placeholder = {
+                                Text(
+                                    text = stringResource(R.string.primary_server_placeholder),
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                )
+                            },
                             leadingIcon = {
                                 Icon(
                                     imageVector = Icons.Default.Language,
@@ -212,9 +224,11 @@ fun LoginScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .focusRequester(serverUrlFocusRequester)
-                                .tvFocus(shape = RoundedCornerShape(12.dp))
                                 .testTag("server_url_input"),
-                            colors = OutlinedTextFieldDefaults.colors()
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                focusedLabelColor = MaterialTheme.colorScheme.primary
+                            )
                         )
 
                         // Optional Local Server URL Input
@@ -224,8 +238,23 @@ fun LoginScreen(
                                 localServerUrl = it
                                 viewModel.prefs.localServerUrl = it
                             },
-                            label = { Text(stringResource(R.string.local_server_label)) },
-                            placeholder = { Text(stringResource(R.string.local_server_placeholder)) },
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.local_server_label),
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                )
+                            },
+                            placeholder = {
+                                Text(
+                                    text = stringResource(R.string.local_server_placeholder),
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                )
+                            },
+                            supportingText = {
+                                Text(text = stringResource(R.string.local_server_hint))
+                            },
                             leadingIcon = {
                                 Icon(
                                     imageVector = Icons.Default.Language,
@@ -243,16 +272,24 @@ fun LoginScreen(
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .tvFocus(shape = RoundedCornerShape(12.dp))
                                 .testTag("local_server_url_input"),
-                            colors = OutlinedTextFieldDefaults.colors()
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                focusedLabelColor = MaterialTheme.colorScheme.primary
+                            )
                         )
 
                         // Username Input
                         OutlinedTextField(
                             value = username,
                             onValueChange = { username = it },
-                            label = { Text(stringResource(R.string.username_optional)) },
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.username_optional),
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                )
+                            },
                             leadingIcon = {
                                 Icon(
                                     imageVector = Icons.Default.Person,
@@ -267,15 +304,24 @@ fun LoginScreen(
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .tvFocus(shape = RoundedCornerShape(12.dp))
-                                .testTag("username_input")
+                                .testTag("username_input"),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                focusedLabelColor = MaterialTheme.colorScheme.primary
+                            )
                         )
 
                         // Password Input
                         OutlinedTextField(
                             value = password,
                             onValueChange = { password = it },
-                            label = { Text(stringResource(R.string.password_optional)) },
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.password_optional),
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                )
+                            },
                             leadingIcon = {
                                 Icon(
                                     imageVector = Icons.Default.Key,
@@ -315,8 +361,11 @@ fun LoginScreen(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .tvFocus(shape = RoundedCornerShape(12.dp))
-                                .testTag("password_input")
+                                .testTag("password_input"),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                focusedLabelColor = MaterialTheme.colorScheme.primary
+                            )
                         )
 
                         // Insecure SSL Checkbox

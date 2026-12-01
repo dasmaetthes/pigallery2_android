@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
@@ -151,6 +152,9 @@ fun UnifiedGlobalTopAppBar(
     personsGridFirstItemFocusRequester: FocusRequester,
     rediscoverGridFirstItemFocusRequester: FocusRequester = remember { FocusRequester() },
     settingsFirstItemFocusRequester: FocusRequester = remember { FocusRequester() },
+    searchExecuteButtonFocusRequester: FocusRequester = remember { FocusRequester() },
+    searchQuickActionFocusRequester: FocusRequester = remember { FocusRequester() },
+    onSearchExecuted: () -> Unit = {},
     onOpenQueryBuilder: () -> Unit,
     onOpenMap: () -> Unit,
     onOpenAbout: () -> Unit,
@@ -182,12 +186,14 @@ fun UnifiedGlobalTopAppBar(
         label = "unifiedTopBarContainerColor"
     )
 
+    val queryBuilderFocusRequester = remember { FocusRequester() }
+    val gallerySearchDownTarget = if (isSearchActive && showSearchSuggestions) {
+        if (searchQuery.isNotBlank()) searchQuickActionFocusRequester else searchSuggestionsFocusRequester
+    } else {
+        galleryGridFirstItemFocusRequester
+    }
     val activeDownTarget = when (activeTab) {
-        ActiveTab.GALLERY -> if (isSearchActive && showSearchSuggestions) {
-            searchSuggestionsFocusRequester
-        } else {
-            galleryGridFirstItemFocusRequester
-        }
+        ActiveTab.GALLERY -> gallerySearchDownTarget
         ActiveTab.ALBUMS -> albumsGridFirstItemFocusRequester
         ActiveTab.PERSONS -> personsGridFirstItemFocusRequester
         ActiveTab.REDISCOVER -> rediscoverGridFirstItemFocusRequester
@@ -228,6 +234,7 @@ fun UnifiedGlobalTopAppBar(
                     UnifiedTopBarTitleContent(
                         viewModel = viewModel,
                         activeTab = activeTab,
+                        isTv = resolvedIsTv,
                         isSelectMode = mode == UnifiedTopBarMode.SELECT,
                         selectedCount = selectedMediaForShare.size,
                         isTopBarSearchExpanded = mode == UnifiedTopBarMode.SEARCH,
@@ -250,10 +257,14 @@ fun UnifiedGlobalTopAppBar(
                         selectedAlbum = selectedAlbum,
                         selectedPerson = selectedPerson,
                         searchFieldFocusRequester = searchFieldFocusRequester,
+                        searchExecuteButtonFocusRequester = searchExecuteButtonFocusRequester,
+                        searchQuickActionFocusRequester = searchQuickActionFocusRequester,
+                        queryBuilderFocusRequester = queryBuilderFocusRequester,
                         searchSuggestionsFocusRequester = searchSuggestionsFocusRequester,
                         galleryGridFirstItemFocusRequester = galleryGridFirstItemFocusRequester,
                         albumsGridFirstItemFocusRequester = albumsGridFirstItemFocusRequester,
-                        personsGridFirstItemFocusRequester = personsGridFirstItemFocusRequester
+                        personsGridFirstItemFocusRequester = personsGridFirstItemFocusRequester,
+                        onSearchExecuted = onSearchExecuted
                     )
                 }
             },
@@ -317,11 +328,21 @@ fun UnifiedGlobalTopAppBar(
                             IconButton(
                                 onClick = {
                                     viewModel.executeSearch()
+                                    onSearchExecuted()
                                     keyboardController?.hide()
-                                    focusManager.clearFocus()
+                                    if (!resolvedIsTv) {
+                                        focusManager.clearFocus()
+                                    }
                                 },
                                 modifier = Modifier
+                                    .focusRequester(searchExecuteButtonFocusRequester)
+                                    .focusProperties {
+                                        left = searchFieldFocusRequester
+                                        right = queryBuilderFocusRequester
+                                        down = gallerySearchDownTarget
+                                    }
                                     .tvFocus(shape = CircleShape)
+                                    .testTag("topbar_execute_search_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Search,
@@ -333,6 +354,15 @@ fun UnifiedGlobalTopAppBar(
                         IconButton(
                             onClick = onOpenQueryBuilder,
                             modifier = Modifier
+                                .focusRequester(queryBuilderFocusRequester)
+                                .focusProperties {
+                                    left = if (tvCapabilities.isTvMode && searchQuery.isNotBlank()) {
+                                        searchExecuteButtonFocusRequester
+                                    } else {
+                                        searchFieldFocusRequester
+                                    }
+                                    down = gallerySearchDownTarget
+                                }
                                 .tvFocus(shape = CircleShape)
                                 .testTag("topbar_query_builder_button")
                         ) {
@@ -571,6 +601,7 @@ private fun UnifiedTopBarNavigationIcon(
 private fun UnifiedTopBarTitleContent(
     viewModel: GalleryViewModel,
     activeTab: ActiveTab,
+    isTv: Boolean,
     isSelectMode: Boolean,
     selectedCount: Int,
     isTopBarSearchExpanded: Boolean,
@@ -593,10 +624,14 @@ private fun UnifiedTopBarTitleContent(
     selectedAlbum: ApiAlbum?,
     selectedPerson: ApiPerson?,
     searchFieldFocusRequester: FocusRequester,
+    searchExecuteButtonFocusRequester: FocusRequester,
+    searchQuickActionFocusRequester: FocusRequester,
+    queryBuilderFocusRequester: FocusRequester,
     searchSuggestionsFocusRequester: FocusRequester,
     galleryGridFirstItemFocusRequester: FocusRequester,
     albumsGridFirstItemFocusRequester: FocusRequester,
-    personsGridFirstItemFocusRequester: FocusRequester
+    personsGridFirstItemFocusRequester: FocusRequester,
+    onSearchExecuted: () -> Unit
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -619,6 +654,17 @@ private fun UnifiedTopBarTitleContent(
             }
         }
         if (activeTab == ActiveTab.GALLERY) {
+            val fieldDownTarget = if (showSearchSuggestions) {
+                if (searchQuery.isNotBlank()) searchQuickActionFocusRequester else searchSuggestionsFocusRequester
+            } else {
+                galleryGridFirstItemFocusRequester
+            }
+            val fieldRightTarget = if (isTv && searchQuery.isNotBlank()) {
+                searchExecuteButtonFocusRequester
+            } else {
+                queryBuilderFocusRequester
+            }
+
             TextField(
                 value = textFieldValue,
                 onValueChange = { newValue ->
@@ -634,8 +680,11 @@ private fun UnifiedTopBarTitleContent(
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = {
                     viewModel.executeSearch()
+                    onSearchExecuted()
                     keyboardController?.hide()
-                    focusManager.clearFocus()
+                    if (!isTv) {
+                        focusManager.clearFocus()
+                    }
                 }),
                 colors = TextFieldDefaults.colors(
                     focusedContainerColor = Color.Transparent,
@@ -648,33 +697,42 @@ private fun UnifiedTopBarTitleContent(
                     .testTag("topbar_search_field")
                     .focusRequester(searchFieldFocusRequester)
                     .focusProperties {
-                        down = if (showSearchSuggestions) {
-                            searchSuggestionsFocusRequester
-                        } else {
-                            galleryGridFirstItemFocusRequester
-                        }
+                        down = fieldDownTarget
+                        right = fieldRightTarget
                     }
                     .onPreviewKeyEvent { event ->
                         if (event.type == KeyEventType.KeyDown) {
                             when (event.key) {
+                                Key.DirectionRight -> {
+                                    if (isTv && textFieldValue.selection.collapsed &&
+                                        textFieldValue.selection.end >= textFieldValue.text.length
+                                    ) {
+                                        keyboardController?.hide()
+                                        runCatching { fieldRightTarget.requestFocus() }.isSuccess ||
+                                            focusManager.moveFocus(FocusDirection.Right)
+                                    } else {
+                                        false
+                                    }
+                                }
                                 Key.DirectionDown -> {
                                     keyboardController?.hide()
-                                    val target = if (showSearchSuggestions) {
-                                        searchSuggestionsFocusRequester
-                                    } else {
-                                        galleryGridFirstItemFocusRequester
-                                    }
-                                    try {
-                                        target.requestFocus()
+                                    val focusedPrimary = runCatching { fieldDownTarget.requestFocus() }.isSuccess
+                                    if (focusedPrimary) {
                                         true
-                                    } catch (_: Exception) {
+                                    } else if (showSearchSuggestions && fieldDownTarget !== searchSuggestionsFocusRequester) {
+                                        runCatching { searchSuggestionsFocusRequester.requestFocus() }.isSuccess ||
+                                            focusManager.moveFocus(FocusDirection.Down)
+                                    } else {
                                         focusManager.moveFocus(FocusDirection.Down)
                                     }
                                 }
                                 Key.Enter, Key.NumPadEnter -> {
                                     viewModel.executeSearch()
+                                    onSearchExecuted()
                                     keyboardController?.hide()
-                                    focusManager.clearFocus()
+                                    if (!isTv) {
+                                        focusManager.clearFocus()
+                                    }
                                     true
                                 }
                                 else -> false
@@ -1050,7 +1108,47 @@ private fun UnifiedOverflowMenu(
                 )
             }
 
-            val hasGroup1Items = activeTab == ActiveTab.GALLERY || showDeleteAlbum
+            // Android TV has no touch pull-to-refresh gesture, so offer explicit Refresh in the 3-dot menu
+            val showTvRefresh = tvCapabilities.isTvMode && activeTab != ActiveTab.SETTINGS
+            if (showTvRefresh) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.refresh)) },
+                    onClick = {
+                        dismissMenuAndRun {
+                            when (activeTab) {
+                                ActiveTab.GALLERY -> viewModel.refreshCurrentDirectory()
+                                ActiveTab.ALBUMS -> {
+                                    if (selectedAlbum != null) {
+                                        viewModel.refreshAlbumContent(selectedAlbum)
+                                    } else {
+                                        viewModel.refreshAlbums()
+                                    }
+                                }
+                                ActiveTab.PERSONS -> {
+                                    if (selectedPerson != null) {
+                                        viewModel.refreshPersonContent(selectedPerson)
+                                    } else {
+                                        viewModel.refreshPersons()
+                                    }
+                                }
+                                ActiveTab.REDISCOVER -> viewModel.refreshRediscover()
+                                ActiveTab.SETTINGS -> {}
+                            }
+                        }
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = null
+                        )
+                    },
+                    modifier = Modifier
+                        .tvFocus(shape = RoundedCornerShape(8.dp))
+                        .testTag("menu_refresh")
+                )
+            }
+
+            val hasGroup1Items = activeTab == ActiveTab.GALLERY || showDeleteAlbum || showTvRefresh
 
             // --- Group 2: Share Link Action ---
             val currentShareTarget: ShareTarget? = if (!tvCapabilities.allowShareLinks) null else when (activeTab) {

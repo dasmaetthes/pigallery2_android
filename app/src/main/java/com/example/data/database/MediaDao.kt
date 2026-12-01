@@ -32,6 +32,9 @@ interface MediaDao {
     @Query("DELETE FROM media WHERE parentPath = :path")
     suspend fun deleteMediaByPath(path: String)
 
+    @Query("DELETE FROM media WHERE id IN (:ids)")
+    suspend fun deleteMediaByIds(ids: List<Int>)
+
     @Query("DELETE FROM media")
     suspend fun clearAllMedia()
 }

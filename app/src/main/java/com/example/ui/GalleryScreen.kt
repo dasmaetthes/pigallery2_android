@@ -6,10 +6,17 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.core.net.toUri
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.LazyGridState
@@ -63,7 +70,10 @@ import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -73,12 +83,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.fragment.app.FragmentActivity
 import androidx.compose.ui.res.stringResource
 import com.example.R
@@ -125,12 +141,15 @@ fun GalleryScreen(
     val personsFilterQuery by viewModel.personsFilterQuery.collectAsState()
 
     val searchFieldFocusRequester = remember { FocusRequester() }
+    val searchExecuteButtonFocusRequester = remember { FocusRequester() }
+    val searchQuickActionFocusRequester = remember { FocusRequester() }
     val searchSuggestionsFocusRequester = remember { FocusRequester() }
     val galleryGridFirstItemFocusRequester = remember { FocusRequester() }
     val albumsGridFirstItemFocusRequester = remember { FocusRequester() }
     val personsGridFirstItemFocusRequester = remember { FocusRequester() }
     val rediscoverFirstItemFocusRequester = remember { FocusRequester() }
     val settingsFirstItemFocusRequester = remember { FocusRequester() }
+    var pendingTvFocusOnSearchResults by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     var textFieldValue by remember { mutableStateOf(TextFieldValue(searchQuery)) }
@@ -314,7 +333,7 @@ fun GalleryScreen(
     val isFullscreenOverlayOpen = selectedMedia != null || showAboutDialog
     val activeTabFocusRequester = when (activeTab) {
         ActiveTab.GALLERY -> if (isSearchActive && showSearchSuggestions) {
-            searchSuggestionsFocusRequester
+            if (searchQuery.isNotBlank()) searchQuickActionFocusRequester else searchSuggestionsFocusRequester
         } else {
             galleryGridFirstItemFocusRequester
         }
@@ -352,8 +371,9 @@ fun GalleryScreen(
             if (useNavigationRail && !effectiveIsSelectMode) {
                 NavigationRail(
                     containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    windowInsets = NavigationRailDefaults.windowInsets,
+                    windowInsets = if (isTv) WindowInsets(0) else NavigationRailDefaults.windowInsets,
                     modifier = Modifier
+                        .then(if (isTv) Modifier.width(104.dp) else Modifier)
                         .focusGroup()
                         .onPreviewKeyEvent { event ->
                             if (isTv && event.type == KeyEventType.KeyDown) {
@@ -376,85 +396,107 @@ fun GalleryScreen(
                         }
                         .testTag("adaptive_navigation_rail")
                 ) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    NavigationRailItem(
-                        selected = activeTab == ActiveTab.GALLERY,
-                        onClick = { viewModel.setActiveTab(ActiveTab.GALLERY) },
-                        icon = {
-                            Icon(
-                                imageVector = if (activeTab == ActiveTab.GALLERY) Icons.Filled.Image else Icons.Outlined.Image,
-                                contentDescription = stringResource(R.string.gallery)
-                            )
-                        },
-                        label = { Text(stringResource(R.string.gallery)) },
-                        modifier = Modifier
-                            .focusProperties { up = FocusRequester.Cancel }
-                            .tvFocus(shape = RoundedCornerShape(16.dp))
-                            .testTag("nav_tab_gallery")
-                    )
-                    NavigationRailItem(
-                        selected = activeTab == ActiveTab.ALBUMS,
-                        onClick = { viewModel.setActiveTab(ActiveTab.ALBUMS) },
-                        icon = {
-                            Icon(
-                                imageVector = if (activeTab == ActiveTab.ALBUMS) Icons.Filled.PhotoLibrary else Icons.Outlined.PhotoLibrary,
-                                contentDescription = stringResource(R.string.albums)
-                            )
-                        },
-                        label = { Text(stringResource(R.string.albums)) },
-                        modifier = Modifier
-                            .tvFocus(shape = RoundedCornerShape(16.dp))
-                            .testTag("nav_tab_albums")
-                    )
-                    NavigationRailItem(
-                        selected = activeTab == ActiveTab.PERSONS,
-                        onClick = { viewModel.setActiveTab(ActiveTab.PERSONS) },
-                        icon = {
-                            Icon(
-                                imageVector = if (activeTab == ActiveTab.PERSONS) Icons.Filled.Person else Icons.Outlined.Person,
-                                contentDescription = stringResource(R.string.persons)
-                            )
-                        },
-                        label = { Text(stringResource(R.string.persons)) },
-                        modifier = Modifier
-                            .tvFocus(shape = RoundedCornerShape(16.dp))
-                            .testTag("nav_tab_persons")
-                    )
-                    NavigationRailItem(
-                        selected = activeTab == ActiveTab.REDISCOVER,
-                        onClick = { viewModel.setActiveTab(ActiveTab.REDISCOVER) },
-                        icon = {
-                            Icon(
-                                imageVector = if (activeTab == ActiveTab.REDISCOVER) Icons.Filled.History else Icons.Outlined.History,
-                                contentDescription = stringResource(R.string.rediscover)
-                            )
-                        },
-                        label = { Text(stringResource(R.string.rediscover)) },
-                        modifier = Modifier
-                            .focusProperties {
-                                if (!isTv) down = FocusRequester.Cancel
-                            }
-                            .tvFocus(shape = RoundedCornerShape(16.dp))
-                            .testTag("nav_tab_rediscover")
-                    )
+                    Spacer(modifier = Modifier.height(if (isTv) 10.dp else 12.dp))
                     if (isTv) {
+                        TvNavigationRailItem(
+                            selected = activeTab == ActiveTab.GALLERY,
+                            onClick = { viewModel.setActiveTab(ActiveTab.GALLERY) },
+                            icon = Icons.Outlined.Image,
+                            selectedIcon = Icons.Filled.Image,
+                            label = stringResource(R.string.gallery),
+                            modifier = Modifier
+                                .focusProperties { up = FocusRequester.Cancel }
+                                .testTag("nav_tab_gallery")
+                        )
+                        TvNavigationRailItem(
+                            selected = activeTab == ActiveTab.ALBUMS,
+                            onClick = { viewModel.setActiveTab(ActiveTab.ALBUMS) },
+                            icon = Icons.Outlined.PhotoLibrary,
+                            selectedIcon = Icons.Filled.PhotoLibrary,
+                            label = stringResource(R.string.albums),
+                            modifier = Modifier.testTag("nav_tab_albums")
+                        )
+                        TvNavigationRailItem(
+                            selected = activeTab == ActiveTab.PERSONS,
+                            onClick = { viewModel.setActiveTab(ActiveTab.PERSONS) },
+                            icon = Icons.Outlined.Person,
+                            selectedIcon = Icons.Filled.Person,
+                            label = stringResource(R.string.persons),
+                            modifier = Modifier.testTag("nav_tab_persons")
+                        )
+                        TvNavigationRailItem(
+                            selected = activeTab == ActiveTab.REDISCOVER,
+                            onClick = { viewModel.setActiveTab(ActiveTab.REDISCOVER) },
+                            icon = Icons.Outlined.History,
+                            selectedIcon = Icons.Filled.History,
+                            label = stringResource(R.string.rediscover),
+                            modifier = Modifier.testTag("nav_tab_rediscover")
+                        )
                         Spacer(modifier = Modifier.weight(1f))
-                        NavigationRailItem(
+                        TvNavigationRailItem(
                             selected = activeTab == ActiveTab.SETTINGS,
                             onClick = { viewModel.setActiveTab(ActiveTab.SETTINGS) },
-                            icon = {
-                                Icon(
-                                    imageVector = if (activeTab == ActiveTab.SETTINGS) Icons.Filled.Settings else Icons.Outlined.Settings,
-                                    contentDescription = stringResource(R.string.settings)
-                                )
-                            },
-                            label = { Text(stringResource(R.string.settings)) },
+                            icon = Icons.Outlined.Settings,
+                            selectedIcon = Icons.Filled.Settings,
+                            label = stringResource(R.string.settings),
                             modifier = Modifier
                                 .focusProperties { down = FocusRequester.Cancel }
-                                .tvFocus(shape = RoundedCornerShape(16.dp))
                                 .testTag("nav_tab_settings")
                         )
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(modifier = Modifier.height(16.dp))
+                    } else {
+                        NavigationRailItem(
+                            selected = activeTab == ActiveTab.GALLERY,
+                            onClick = { viewModel.setActiveTab(ActiveTab.GALLERY) },
+                            icon = {
+                                Icon(
+                                    imageVector = if (activeTab == ActiveTab.GALLERY) Icons.Filled.Image else Icons.Outlined.Image,
+                                    contentDescription = stringResource(R.string.gallery)
+                                )
+                            },
+                            label = { Text(stringResource(R.string.gallery)) },
+                            modifier = Modifier
+                                .focusProperties { up = FocusRequester.Cancel }
+                                .testTag("nav_tab_gallery")
+                        )
+                        NavigationRailItem(
+                            selected = activeTab == ActiveTab.ALBUMS,
+                            onClick = { viewModel.setActiveTab(ActiveTab.ALBUMS) },
+                            icon = {
+                                Icon(
+                                    imageVector = if (activeTab == ActiveTab.ALBUMS) Icons.Filled.PhotoLibrary else Icons.Outlined.PhotoLibrary,
+                                    contentDescription = stringResource(R.string.albums)
+                                )
+                            },
+                            label = { Text(stringResource(R.string.albums)) },
+                            modifier = Modifier.testTag("nav_tab_albums")
+                        )
+                        NavigationRailItem(
+                            selected = activeTab == ActiveTab.PERSONS,
+                            onClick = { viewModel.setActiveTab(ActiveTab.PERSONS) },
+                            icon = {
+                                Icon(
+                                    imageVector = if (activeTab == ActiveTab.PERSONS) Icons.Filled.Person else Icons.Outlined.Person,
+                                    contentDescription = stringResource(R.string.persons)
+                                )
+                            },
+                            label = { Text(stringResource(R.string.persons)) },
+                            modifier = Modifier.testTag("nav_tab_persons")
+                        )
+                        NavigationRailItem(
+                            selected = activeTab == ActiveTab.REDISCOVER,
+                            onClick = { viewModel.setActiveTab(ActiveTab.REDISCOVER) },
+                            icon = {
+                                Icon(
+                                    imageVector = if (activeTab == ActiveTab.REDISCOVER) Icons.Filled.History else Icons.Outlined.History,
+                                    contentDescription = stringResource(R.string.rediscover)
+                                )
+                            },
+                            label = { Text(stringResource(R.string.rediscover)) },
+                            modifier = Modifier
+                                .focusProperties { down = FocusRequester.Cancel }
+                                .testTag("nav_tab_rediscover")
+                        )
                     }
                 }
                 VerticalDivider(
@@ -507,6 +549,13 @@ fun GalleryScreen(
                         personsGridFirstItemFocusRequester = personsGridFirstItemFocusRequester,
                         rediscoverGridFirstItemFocusRequester = rediscoverFirstItemFocusRequester,
                         settingsFirstItemFocusRequester = settingsFirstItemFocusRequester,
+                        searchExecuteButtonFocusRequester = searchExecuteButtonFocusRequester,
+                        searchQuickActionFocusRequester = searchQuickActionFocusRequester,
+                        onSearchExecuted = {
+                            if (isTv) {
+                                pendingTvFocusOnSearchResults = true
+                            }
+                        },
                         onOpenQueryBuilder = { showQueryBuilder = true },
                         onOpenMap = { if (tvCapabilities.allowMapView) showMapDialog = true },
                         onOpenAbout = { showAboutDialog = true },
@@ -619,8 +668,17 @@ fun GalleryScreen(
                                     GalleryTabContent(
                                         viewModel = viewModel,
                                         searchFieldFocusRequester = searchFieldFocusRequester,
+                                        searchExecuteButtonFocusRequester = searchExecuteButtonFocusRequester,
+                                        searchQuickActionFocusRequester = searchQuickActionFocusRequester,
                                         searchSuggestionsFocusRequester = searchSuggestionsFocusRequester,
                                         galleryGridFirstItemFocusRequester = galleryGridFirstItemFocusRequester,
+                                        pendingTvFocusOnSearchResults = pendingTvFocusOnSearchResults,
+                                        onConsumeTvSearchResultsFocus = { pendingTvFocusOnSearchResults = false },
+                                        onSearchExecuted = {
+                                            if (isTv) {
+                                                pendingTvFocusOnSearchResults = true
+                                            }
+                                        },
                                         onSaveSearchAsAlbum = {
                                             queryToSaveAsAlbum = searchQuery
                                             viewModel.resetSaveAlbumState()
@@ -766,7 +824,7 @@ fun GalleryScreen(
                     null
                 } else {
                     { clickedMedia ->
-                        mapInitialMediaId = clickedMedia.id?.toString()
+                        mapInitialMediaId = clickedMedia.mapStableKey()
                         showMapDialog = true
                         viewModel.selectMedia(null)
                     }
@@ -782,8 +840,13 @@ fun GalleryScreen(
 fun GalleryTabContent(
     viewModel: GalleryViewModel,
     searchFieldFocusRequester: FocusRequester = remember { FocusRequester() },
+    searchExecuteButtonFocusRequester: FocusRequester = remember { FocusRequester() },
+    searchQuickActionFocusRequester: FocusRequester = remember { FocusRequester() },
     searchSuggestionsFocusRequester: FocusRequester = remember { FocusRequester() },
     galleryGridFirstItemFocusRequester: FocusRequester = remember { FocusRequester() },
+    pendingTvFocusOnSearchResults: Boolean = false,
+    onConsumeTvSearchResultsFocus: () -> Unit = {},
+    onSearchExecuted: () -> Unit = {},
     onSaveSearchAsAlbum: () -> Unit = {},
     onOpenQueryBuilder: () -> Unit = {}
 ) {
@@ -799,6 +862,33 @@ fun GalleryTabContent(
     val canManageAlbums by viewModel.canManageAlbums.collectAsState()
     val availableDateYears by viewModel.availableDateYears.collectAsState()
     val isDateIndexLoading by viewModel.isDateIndexLoading.collectAsState()
+    val keyboardController = LocalSoftwareKeyboardController.current
+    var pendingTvFocusOnSearchButton by remember { mutableStateOf(false) }
+
+    // After choosing a suggestion on Android TV, move focus directly onto the Search button
+    // so the user can execute immediately with OK or press Up to refine the query.
+    LaunchedEffect(pendingTvFocusOnSearchButton, searchQuery, showSearchSuggestions, tvCapabilities.isTvMode) {
+        if (tvCapabilities.isTvMode && pendingTvFocusOnSearchButton && showSearchSuggestions && searchQuery.isNotBlank()) {
+            delay(60)
+            val focusedQuick = runCatching { searchQuickActionFocusRequester.requestFocus() }.isSuccess
+            if (!focusedQuick) {
+                runCatching { searchExecuteButtonFocusRequester.requestFocus() }
+            }
+            pendingTvFocusOnSearchButton = false
+        }
+    }
+
+    // After executing a search (via button, Enter, or recent search) on Android TV, move focus
+    // smoothly to the first search result or empty-state action once loaded to avoid focus dead spots.
+    LaunchedEffect(pendingTvFocusOnSearchResults, isSearchActive, showSearchSuggestions, galleryState, tvCapabilities.isTvMode) {
+        if (tvCapabilities.isTvMode && pendingTvFocusOnSearchResults && isSearchActive && !showSearchSuggestions) {
+            if (galleryState is GalleryUiState.Success || galleryState is GalleryUiState.Error) {
+                delay(80)
+                runCatching { galleryGridFirstItemFocusRequester.requestFocus() }
+                onConsumeTvSearchResultsFocus()
+            }
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (isSearchActive && showSearchSuggestions) {
@@ -808,15 +898,24 @@ fun GalleryTabContent(
                 localSearchHistory = localSearchHistory,
                 canManageAlbums = tvCapabilities.canManageAlbums(canManageAlbums),
                 firstItemFocusRequester = searchSuggestionsFocusRequester,
+                searchFieldFocusRequester = searchFieldFocusRequester,
+                executeSearchFocusRequester = searchQuickActionFocusRequester,
                 onSuggestionClick = { clickedSuggestion ->
                     viewModel.setSearchQueryFromSuggestion(clickedSuggestion)
-                    try {
-                        searchFieldFocusRequester.requestFocus()
-                    } catch (_: Exception) {}
+                    if (tvCapabilities.isTvMode) {
+                        keyboardController?.hide()
+                        pendingTvFocusOnSearchButton = true
+                    } else {
+                        try {
+                            searchFieldFocusRequester.requestFocus()
+                        } catch (_: Exception) {}
+                    }
                 },
                 onHistoryClick = { query ->
                     viewModel.updateSearchQueryText(query)
                     viewModel.executeSearch()
+                    onSearchExecuted()
+                    keyboardController?.hide()
                 },
                 onRemoveHistoryItem = { query ->
                     viewModel.removeSearchHistoryItem(query)
@@ -824,7 +923,11 @@ fun GalleryTabContent(
                 onClearHistory = {
                     viewModel.clearSearchHistory()
                 },
-                onExecuteSearch = { viewModel.executeSearch() },
+                onExecuteSearch = {
+                    viewModel.executeSearch()
+                    onSearchExecuted()
+                    keyboardController?.hide()
+                },
                 onSaveAsAlbum = onSaveSearchAsAlbum,
                 onRemoveToken = { token -> viewModel.removeTokenFromSearch(token) },
                 modifier = Modifier.fillMaxSize()
@@ -843,8 +946,7 @@ fun GalleryTabContent(
                             currentPath = pathHistory.lastOrNull() ?: "",
                             availableYears = availableDateYears,
                             getMonthName = { month -> viewModel.getMonthName(month) },
-                            onJumpToDate = { year, month -> viewModel.jumpToDate(year, month) },
-                            onSearchInPeriod = { viewModel.searchInCurrentDateScope() }
+                            onJumpToDate = { year, month -> viewModel.jumpToDate(year, month) }
                         )
                     }
 
@@ -977,6 +1079,8 @@ fun SearchSuggestionsOverlay(
     modifier: Modifier = Modifier,
     canManageAlbums: Boolean = false,
     firstItemFocusRequester: FocusRequester = remember { FocusRequester() },
+    searchFieldFocusRequester: FocusRequester = remember { FocusRequester() },
+    executeSearchFocusRequester: FocusRequester = remember { FocusRequester() },
     onSuggestionClick: (String) -> Unit,
     onHistoryClick: (String) -> Unit,
     onRemoveHistoryItem: (String) -> Unit = {},
@@ -990,6 +1094,7 @@ fun SearchSuggestionsOverlay(
     val tvCapabilities = rememberTvCapabilities()
     val effectiveCanManageAlbums = tvCapabilities.canManageAlbums(canManageAlbums)
     val showQuickSearchButton = searchQuery.isNotBlank()
+    val listUpTarget = if (showQuickSearchButton) executeSearchFocusRequester else searchFieldFocusRequester
 
     Column(
         modifier = modifier
@@ -1005,11 +1110,15 @@ fun SearchSuggestionsOverlay(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (showQuickSearchButton) {
-                    val quickSearchFocusMod = if (!hasListItems) {
-                        Modifier.focusRequester(firstItemFocusRequester)
-                    } else {
-                        Modifier
-                    }
+                    val quickSearchFocusMod = Modifier
+                        .focusRequester(executeSearchFocusRequester)
+                        .then(if (!hasListItems) Modifier.focusRequester(firstItemFocusRequester) else Modifier)
+                        .focusProperties {
+                            up = searchFieldFocusRequester
+                            if (hasListItems) {
+                                down = firstItemFocusRequester
+                            }
+                        }
                     Button(
                         onClick = onExecuteSearch,
                         modifier = quickSearchFocusMod
@@ -1028,6 +1137,12 @@ fun SearchSuggestionsOverlay(
                         FilledTonalButton(
                             onClick = onSaveAsAlbum,
                             modifier = Modifier
+                                .focusProperties {
+                                    up = searchFieldFocusRequester
+                                    if (hasListItems) {
+                                        down = firstItemFocusRequester
+                                    }
+                                }
                                 .testTag("suggestions_save_album_button")
                                 .tvFocus(shape = RoundedCornerShape(20.dp))
                         ) {
@@ -1062,7 +1177,14 @@ fun SearchSuggestionsOverlay(
                             enabled = true,
                             selected = false
                         ),
-                        modifier = tokenFocusMod.tvFocus(shape = RoundedCornerShape(8.dp))
+                        modifier = tokenFocusMod
+                            .focusProperties {
+                                up = searchFieldFocusRequester
+                                if (hasListItems) {
+                                    down = firstItemFocusRequester
+                                }
+                            }
+                            .tvFocus(shape = RoundedCornerShape(8.dp))
                     )
                 }
             }
@@ -1101,6 +1223,10 @@ fun SearchSuggestionsOverlay(
                                 onClick = onClearHistory,
                                 modifier = Modifier
                                     .defaultMinSize(minHeight = 48.dp)
+                                    .focusProperties {
+                                        up = listUpTarget
+                                        down = firstItemFocusRequester
+                                    }
                                     .testTag("clear_search_history_button")
                                     .tvFocus(shape = RoundedCornerShape(12.dp)),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
@@ -1117,48 +1243,13 @@ fun SearchSuggestionsOverlay(
                     }
                     itemsIndexed(localSearchHistory, key = { _, item -> "history_$item" }) { index, historyItem ->
                         val focusMod = if (index == 0) {
-                            Modifier.focusRequester(firstItemFocusRequester)
+                            Modifier
+                                .focusRequester(firstItemFocusRequester)
+                                .focusProperties { up = listUpTarget }
                         } else {
                             Modifier
                         }
-                        val dismissState = rememberSwipeToDismissBoxState(
-                            confirmValueChange = { value ->
-                                if (value == SwipeToDismissBoxValue.EndToStart) {
-                                    onRemoveHistoryItem(historyItem)
-                                    true
-                                } else {
-                                    false
-                                }
-                            }
-                        )
-                        SwipeToDismissBox(
-                            state = dismissState,
-                            enableDismissFromStartToEnd = false,
-                            enableDismissFromEndToStart = true,
-                            modifier = Modifier.animateItem(),
-                            backgroundContent = {
-                                val isSwiping = dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(
-                                            if (isSwiping) MaterialTheme.colorScheme.errorContainer
-                                            else Color.Transparent
-                                        )
-                                        .padding(horizontal = 20.dp),
-                                    contentAlignment = Alignment.CenterEnd
-                                ) {
-                                    if (isSwiping) {
-                                        Icon(
-                                            imageVector = Icons.Default.Delete,
-                                            contentDescription = stringResource(R.string.delete),
-                                            tint = MaterialTheme.colorScheme.onErrorContainer
-                                        )
-                                    }
-                                }
-                            }
-                        ) {
+                        val historyCardContent: @Composable () -> Unit = {
                             Card(
                                 onClick = { onHistoryClick(historyItem) },
                                 modifier = Modifier
@@ -1208,11 +1299,60 @@ fun SearchSuggestionsOverlay(
                                 }
                             }
                         }
+
+                        if (tvCapabilities.isTvMode) {
+                            Box(modifier = Modifier.animateItem()) {
+                                historyCardContent()
+                            }
+                        } else {
+                            val dismissState = rememberSwipeToDismissBoxState(
+                                confirmValueChange = { value ->
+                                    if (value == SwipeToDismissBoxValue.EndToStart) {
+                                        onRemoveHistoryItem(historyItem)
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                            )
+                            SwipeToDismissBox(
+                                state = dismissState,
+                                enableDismissFromStartToEnd = false,
+                                enableDismissFromEndToStart = true,
+                                modifier = Modifier.animateItem(),
+                                backgroundContent = {
+                                    val isSwiping = dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(
+                                                if (isSwiping) MaterialTheme.colorScheme.errorContainer
+                                                else Color.Transparent
+                                            )
+                                            .padding(horizontal = 20.dp),
+                                        contentAlignment = Alignment.CenterEnd
+                                    ) {
+                                        if (isSwiping) {
+                                            Icon(
+                                                imageVector = Icons.Default.Delete,
+                                                contentDescription = stringResource(R.string.delete),
+                                                tint = MaterialTheme.colorScheme.onErrorContainer
+                                            )
+                                        }
+                                    }
+                                }
+                            ) {
+                                historyCardContent()
+                            }
+                        }
                     }
                 } else if (searchSuggestions.isNotEmpty()) {
                     itemsIndexed(searchSuggestions) { index, suggestion ->
                         val focusMod = if (index == 0) {
-                            Modifier.focusRequester(firstItemFocusRequester)
+                            Modifier
+                                .focusRequester(firstItemFocusRequester)
+                                .focusProperties { up = listUpTarget }
                         } else {
                             Modifier
                         }
@@ -1221,7 +1361,8 @@ fun SearchSuggestionsOverlay(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .then(focusMod)
-                                .tvFocus(shape = RoundedCornerShape(12.dp)),
+                                .tvFocus(shape = RoundedCornerShape(12.dp))
+                                .testTag("search_suggestion_item_$index"),
                             shape = RoundedCornerShape(12.dp),
                             colors = GalleryCardDefaults.sectionCardColors(),
                             elevation = GalleryCardDefaults.sectionCardElevation(),
@@ -1249,6 +1390,102 @@ fun SearchSuggestionsOverlay(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+internal fun TvNavigationRailItem(
+    selected: Boolean,
+    onClick: () -> Unit,
+    icon: ImageVector,
+    selectedIcon: ImageVector,
+    label: String,
+    modifier: Modifier = Modifier
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(14.dp)
+
+    val containerColor by animateColorAsState(
+        targetValue = when {
+            selected && isFocused -> MaterialTheme.colorScheme.primaryContainer
+            isFocused -> MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+            selected -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.90f)
+            else -> Color.Transparent
+        },
+        label = "tvRailContainerColor"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = when {
+            selected && isFocused -> MaterialTheme.colorScheme.onPrimaryContainer
+            isFocused -> MaterialTheme.colorScheme.onSurface
+            selected -> MaterialTheme.colorScheme.onSecondaryContainer
+            else -> MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        label = "tvRailContentColor"
+    )
+    val scale by animateFloatAsState(
+        targetValue = if (isFocused) 1.04f else 1f,
+        animationSpec = spring(
+            dampingRatio = 0.78f,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "tvRailScale"
+    )
+    val border = when {
+        isFocused -> BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+        selected -> BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.28f))
+        else -> null
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 3.dp)
+            .zIndex(if (isFocused) 2f else 0f)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(shape)
+            .background(containerColor, shape)
+            .then(if (border != null) Modifier.border(border, shape) else Modifier)
+            .onFocusChanged { isFocused = it.hasFocus }
+            .semantics { this.selected = selected }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Tab,
+                onClick = onClick
+            )
+            .defaultMinSize(minHeight = 52.dp)
+            .padding(horizontal = 6.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = if (selected) selectedIcon else icon,
+                contentDescription = label,
+                tint = contentColor,
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(modifier = Modifier.height(3.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.sp,
+                    fontWeight = if (selected || isFocused) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                color = contentColor,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

@@ -5,20 +5,29 @@ import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performClick
+import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.ApiMedia
+import com.example.data.ApiMediaMetadata
+import com.example.data.GalleryRepository
 import com.example.data.PreferencesManager
+import com.example.data.database.AppDatabase
+import com.example.data.database.DateBucketEntity
+import com.example.data.search.DateCacheSyncPlanner
+import com.example.data.search.DateCacheSyncPlanner.DateSyncStep
 import com.example.data.search.DateSearchQueryHelper
 import com.example.data.search.RangeSearch
 import com.example.data.search.SearchQueryParser
 import com.example.data.search.SearchQueryTypes
+import com.example.ui.DateUtils
 import com.example.ui.GalleryScreen
 import com.example.ui.GalleryViewMode
 import com.example.ui.GalleryViewModel
 import com.example.ui.theme.MyApplicationTheme
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -28,6 +37,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.Calendar
+import java.util.TimeZone
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -100,7 +111,7 @@ class DateViewOptimizationTest {
     }
 
     @Test
-    fun `DateQuickJumpBar jumps directly to year and month and opens period search pre-filled with date parameter`() {
+    fun `DateQuickJumpBar jumps directly to year and month and omits removed search in period chip`() {
         val vm = GalleryViewModel(context.applicationContext as Application)
         vm.setGalleryViewMode(GalleryViewMode.DATE)
 
@@ -122,10 +133,193 @@ class DateViewOptimizationTest {
         assertEquals(listOf("", "year:2025", "year:2025/month:7"), vm.pathHistory.value)
         assertEquals(GalleryViewMode.DATE, vm.galleryViewMode.value)
 
-        // Search in period chip appears and pre-fills `date:2025-07 ` in the unified search bar
-        composeTestRule.onNodeWithTag("date_search_in_period_chip").assertIsDisplayed().performClick()
-        composeTestRule.waitForIdle()
-        assertTrue(vm.isSearchActive.value)
-        assertEquals("date:2025-07 ", vm.searchQuery.value)
+        // "Search in period" chip remains removed inside year/month periods too
+        composeTestRule.onNodeWithTag("date_search_in_period_chip").assertDoesNotExist()
+        assertFalse(vm.isSearchActive.value)
+    }
+
+    @Test
+    fun `DateUtils zero-allocation UTC year and month extraction matches Calendar across leap days and units`() {
+        val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+        val cases = listOf(
+            Triple(1970, 1, 1),
+            Triple(2000, 2, 29),
+            Triple(2024, 2, 29),
+            Triple(2024, 3, 1),
+            Triple(2025, 12, 31),
+            Triple(2026, 11, 28)
+        )
+        for ((year, month, day) in cases) {
+            cal.clear()
+            cal.set(year, month - 1, day, 12, 30, 0)
+            val ms = cal.timeInMillis
+            assertEquals("Year mismatch (ms) for $year-$month-$day", year, DateUtils.getUtcYear(ms))
+            assertEquals("Month mismatch (ms) for $year-$month-$day", month, DateUtils.getUtcMonth(ms))
+
+            val seconds = ms / 1000L
+            if (seconds > 0L) {
+                assertEquals("Year mismatch (sec) for $year-$month-$day", year, DateUtils.getUtcYear(seconds))
+                assertEquals("Month mismatch (sec) for $year-$month-$day", month, DateUtils.getUtcMonth(seconds))
+            }
+        }
+        assertEquals(0, DateUtils.getUtcYear(0L))
+        assertEquals(0, DateUtils.getUtcMonth(-100L))
+    }
+
+    @Test
+    fun `DateCacheSyncPlanner computes order-independent fingerprints and detects changes`() {
+        val itemA = ApiMedia(1, "a.jpg", ApiMediaMetadata(creationDate = 1_700_000_000_000L, fileSize = 100L), "Trips/2025")
+        val itemB = ApiMedia(2, "b.jpg", ApiMediaMetadata(creationDate = 1_700_050_000_000L, fileSize = 200L), "Trips/2025")
+        val itemBModified = ApiMedia(2, "b.jpg", ApiMediaMetadata(creationDate = 1_700_050_000_000L, fileSize = 250L), "Trips/2025")
+
+        val fp1 = DateCacheSyncPlanner.computeBucketFingerprint(listOf(itemA, itemB))
+        val fp2 = DateCacheSyncPlanner.computeBucketFingerprint(listOf(itemB, itemA))
+        assertEquals(fp1, fp2)
+
+        val fpRemoved = DateCacheSyncPlanner.computeBucketFingerprint(listOf(itemA))
+        assertNotEquals(fp1, fpRemoved)
+
+        val fpModified = DateCacheSyncPlanner.computeBucketFingerprint(listOf(itemA, itemBModified))
+        assertNotEquals(fp1, fpModified)
+    }
+
+    @Test
+    fun `DateCacheSyncPlanner prioritizes current year-month then current year then past years and skips fresh cache`() {
+        val nowMs = 1_800_000_000_000L
+        val scope = "https://gallery.local|"
+
+        // 1. Cold/stale cache with known past years 2024 and 2025 -> strict priority order
+        val staleYearBuckets = listOf(
+            DateBucketEntity(scope, 2024, 0, 42, lastSyncedAt = 1L),
+            DateBucketEntity(scope, 2026, 0, 10, lastSyncedAt = 1L),
+            DateBucketEntity(scope, 2025, 0, 88, lastSyncedAt = 1L)
+        )
+        val coldPlan = DateCacheSyncPlanner.buildPrioritizedSyncPlan(
+            nowYear = 2026,
+            nowMonth = 11,
+            nowMs = nowMs,
+            currentMonthBucket = null,
+            yearBuckets = staleYearBuckets,
+            rootDiscoveryBucket = null,
+            forceRefresh = false
+        )
+        assertEquals(
+            listOf(
+                DateSyncStep.CheckCurrentMonth(2026, 11),
+                DateSyncStep.CheckCurrentYear(2026, alreadyCheckedMonth = 11),
+                DateSyncStep.CheckPastYear(2025),
+                DateSyncStep.CheckPastYear(2024),
+                DateSyncStep.DiscoverOlderYears(beforeYearExclusive = 2024)
+            ),
+            coldPlan
+        )
+
+        // 2. All buckets fresh + discovery complete -> zero network steps when not forced
+        val freshCurrentMonth = DateBucketEntity(scope, 2026, 11, 5, lastSyncedAt = nowMs - 30_000L)
+        val freshYearBuckets = listOf(
+            DateBucketEntity(scope, 2026, 0, 10, lastSyncedAt = nowMs - 60_000L),
+            DateBucketEntity(scope, 2025, 0, 88, lastSyncedAt = nowMs - 60_000L),
+            DateBucketEntity(scope, 2024, 0, 42, lastSyncedAt = nowMs - 60_000L)
+        )
+        val freshRoot = DateBucketEntity(
+            scopeRoot = scope,
+            year = 0,
+            month = 0,
+            mediaCount = 3,
+            fingerprint = DateCacheSyncPlanner.ROOT_DISCOVERY_FINGERPRINT,
+            lastSyncedAt = nowMs - 60_000L
+        )
+        val freshPlan = DateCacheSyncPlanner.buildPrioritizedSyncPlan(
+            nowYear = 2026,
+            nowMonth = 11,
+            nowMs = nowMs,
+            currentMonthBucket = freshCurrentMonth,
+            yearBuckets = freshYearBuckets,
+            rootDiscoveryBucket = freshRoot,
+            forceRefresh = false
+        )
+        assertTrue("Expected no sync steps when all buckets are fresh", freshPlan.isEmpty())
+
+        // 3. Only current month expired (3 min old) -> checks current month only, skipping fresh current & past years
+        val slightlyStaleMonth = freshCurrentMonth.copy(lastSyncedAt = nowMs - 3L * 60_000L)
+        val monthOnlyPlan = DateCacheSyncPlanner.buildPrioritizedSyncPlan(
+            nowYear = 2026,
+            nowMonth = 11,
+            nowMs = nowMs,
+            currentMonthBucket = slightlyStaleMonth,
+            yearBuckets = freshYearBuckets,
+            rootDiscoveryBucket = freshRoot,
+            forceRefresh = false
+        )
+        assertEquals(listOf(DateSyncStep.CheckCurrentMonth(2026, 11)), monthOnlyPlan)
+
+        // 4. forceRefresh = true -> checks everything in strict recency order
+        val forcedPlan = DateCacheSyncPlanner.buildPrioritizedSyncPlan(
+            nowYear = 2026,
+            nowMonth = 11,
+            nowMs = nowMs,
+            currentMonthBucket = freshCurrentMonth,
+            yearBuckets = freshYearBuckets,
+            rootDiscoveryBucket = freshRoot,
+            forceRefresh = true
+        )
+        assertEquals(
+            listOf(
+                DateSyncStep.CheckCurrentMonth(2026, 11),
+                DateSyncStep.CheckCurrentYear(2026, alreadyCheckedMonth = 11),
+                DateSyncStep.CheckPastYear(2025),
+                DateSyncStep.CheckPastYear(2024),
+                DateSyncStep.DiscoverOlderYears(beforeYearExclusive = 2024)
+            ),
+            forcedPlan
+        )
+    }
+
+    @Test
+    fun `Room DateBucketDao and GalleryRepository persist date summaries and reconcile changed media`() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val repo = GalleryRepository(db)
+            val scope = "https://gallery.local|"
+
+            repo.saveDateBuckets(
+                listOf(
+                    DateBucketEntity(scope, 2026, 0, 12, "cover26.jpg", "2026", "fp26", 1000L),
+                    DateBucketEntity(scope, 2025, 0, 40, "cover25.jpg", "2025", "fp25", 1000L),
+                    DateBucketEntity(scope, 2024, 0, 0, null, null, "0:0", 1000L),
+                    DateBucketEntity(scope, 2026, 11, 4, "nov.jpg", "2026/11", "fp2611", 1000L),
+                    DateBucketEntity(scope, 2026, 5, 8, "may.jpg", "2026/05", "fp2605", 1000L)
+                )
+            )
+
+            // Non-empty year summaries are returned descending, excluding empty year 2024
+            val nonEmptyYears = repo.getDateYearSummaries(scope)
+            assertEquals(listOf(2026, 2025), nonEmptyYears.map { it.year })
+            assertEquals(listOf(2026, 2025, 2024), repo.getAllDateYearBuckets(scope).map { it.year })
+
+            // Non-empty month summaries for 2026 are returned descending
+            val nonEmptyMonths = repo.getDateMonthSummaries(scope, 2026)
+            assertEquals(listOf(11, 5), nonEmptyMonths.map { it.month })
+
+            // Reconcile media: start with items 1 & 2, then update to items 2 & 3 -> item 1 deleted, item 3 added
+            val photo1 = ApiMedia(1, "old.jpg", ApiMediaMetadata(creationDate = 1_760_000_000_000L), "2025")
+            val photo2 = ApiMedia(2, "keep.jpg", ApiMediaMetadata(creationDate = 1_760_010_000_000L), "2025")
+            val photo3 = ApiMedia(3, "new.jpg", ApiMediaMetadata(creationDate = 1_760_020_000_000L), "2025")
+
+            repo.saveAllMedia(listOf(photo1, photo2))
+            repo.reconcileDateMedia(previousMedia = listOf(photo1, photo2), freshMedia = listOf(photo2, photo3))
+
+            val stored = repo.getAllMedia().orEmpty().mapNotNull { it.id }.sorted()
+            assertEquals(listOf(2, 3), stored)
+
+            // clearAllCache wipes date buckets as well
+            repo.clearAllCache()
+            assertTrue(repo.getAllDateYearBuckets(scope).isEmpty())
+        } finally {
+            db.close()
+        }
     }
 }
+

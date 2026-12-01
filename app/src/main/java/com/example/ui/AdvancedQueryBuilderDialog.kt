@@ -213,7 +213,6 @@ fun AdvancedQueryBuilderDialog(
                                                     )
                                                 },
                                                 modifier = Modifier
-                                                    .tvFocus(shape = RoundedCornerShape(12.dp))
                                                     .clickable { expanded = true }
                                             )
                                             DropdownMenu(
@@ -270,7 +269,6 @@ fun AdvancedQueryBuilderDialog(
                                                     )
                                                 },
                                                 modifier = Modifier
-                                                    .tvFocus(shape = RoundedCornerShape(12.dp))
                                                     .clickable { expanded = true }
                                             )
                                             DropdownMenu(
@@ -316,7 +314,6 @@ fun AdvancedQueryBuilderDialog(
                                                     )
                                                 },
                                                 modifier = Modifier
-                                                    .tvFocus(shape = RoundedCornerShape(12.dp))
                                                     .clickable { expanded = true }
                                             )
                                             DropdownMenu(
@@ -661,7 +658,6 @@ fun FilterValueInputSection(
                 },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .tvFocus(shape = RoundedCornerShape(12.dp))
             )
 
             // Autocomplete suggestions dropdown (for text attributes)

@@ -6,11 +6,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.ApiGPSData
 import com.example.data.ApiMedia
+import com.example.data.ApiMediaMetadata
+import com.example.data.ApiSize
 import com.example.data.PreferencesManager
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.PhotoLibrary
@@ -30,6 +34,8 @@ import com.example.ui.theme.getLightColorSchemeForOption
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -194,6 +200,7 @@ class UnifiedUiConsistencyTest {
         var mediaClicked = false
 
         lateinit var restingMediaStyle: com.example.ui.MediaCardSurfaceStyle
+        lateinit var restingCollectionStyle: com.example.ui.MediaCardSurfaceStyle
         lateinit var selectedMediaStyle: com.example.ui.MediaCardSurfaceStyle
         lateinit var pressedMediaStyle: com.example.ui.MediaCardSurfaceStyle
         lateinit var defaultShape: androidx.compose.ui.graphics.Shape
@@ -204,6 +211,7 @@ class UnifiedUiConsistencyTest {
                 themeMediumShape = MaterialTheme.shapes.medium
                 defaultShape = GalleryCardDefaults.mediaCardShape()
                 restingMediaStyle = GalleryCardDefaults.mediaCardSurfaceStyle(cornerRadius = 12.dp)
+                restingCollectionStyle = GalleryCardDefaults.collectionCardSurfaceStyle(cornerRadius = 12.dp)
                 selectedMediaStyle = GalleryCardDefaults.mediaCardSurfaceStyle(cornerRadius = 12.dp, isSelected = true)
                 pressedMediaStyle = GalleryCardDefaults.mediaCardSurfaceStyle(cornerRadius = 12.dp, isPressed = true)
 
@@ -240,6 +248,9 @@ class UnifiedUiConsistencyTest {
         assertEquals(themeMediumShape, defaultShape)
         assertEquals(GalleryCardDefaults.MediaTonalElevation, restingMediaStyle.tonalElevation)
         assertEquals(GalleryCardDefaults.MediaElevation, restingMediaStyle.shadowElevation)
+        assertNull(restingMediaStyle.border)
+        assertNull(restingCollectionStyle.border)
+        assertNotNull(selectedMediaStyle.border)
         assertTrue(selectedMediaStyle.tonalElevation > restingMediaStyle.tonalElevation)
         assertTrue(selectedMediaStyle.shadowElevation > restingMediaStyle.shadowElevation)
         assertTrue(pressedMediaStyle.shadowElevation > selectedMediaStyle.shadowElevation)
@@ -594,13 +605,15 @@ class UnifiedUiConsistencyTest {
         }
 
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("native_map_canvas").assertIsDisplayed()
         composeTestRule.onNodeWithTag("map_close_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("map_travel_track_toggle").assertIsDisplayed()
         composeTestRule.onNodeWithTag("map_menu_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("map_zoom_in_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("map_zoom_out_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("map_center_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("map_zoom_in_button").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("map_zoom_out_button").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("map_center_button").assertIsDisplayed().performClick()
         composeTestRule.onNodeWithTag("map_preview_card").assertIsDisplayed()
+        composeTestRule.onNodeWithText("1 / 2", substring = true).assertDoesNotExist()
         composeTestRule.onNodeWithTag("map_play_pause_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("map_timeline_row").assertIsDisplayed()
         composeTestRule.onNodeWithTag("map_timeline_item_0").assertIsDisplayed()
@@ -639,5 +652,284 @@ class UnifiedUiConsistencyTest {
         composeTestRule.onNodeWithTag("map_close_button").performClick()
         composeTestRule.waitForIdle()
         assertTrue(dismissed)
+    }
+
+    @Test
+    fun `Map cluster expansion zooms to split spread markers and spiderfies co-located markers`() {
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        // Spread markers across a city: should choose ZoomToBounds
+        val spreadCoords = listOf(
+            com.example.ui.latLonToNormalized(48.1351, 11.5820),
+            com.example.ui.latLonToNormalized(48.1651, 11.6120)
+        )
+        val spreadAction = com.example.ui.computeClusterExpansionTarget(
+            coords = spreadCoords,
+            currentZoom = 6.0,
+            viewportWidth = 1080f,
+            viewportHeight = 1920f,
+            tileSizePx = 768f,
+            clusterRadiusPx = 144f
+        )
+        assertTrue("Spread markers should zoom in to split cluster", spreadAction is com.example.ui.ClusterExpansionAction.ZoomToBounds)
+        val zoomAction = spreadAction as com.example.ui.ClusterExpansionAction.ZoomToBounds
+        assertTrue("Target zoom should increase substantially to split cluster", zoomAction.targetZoom >= 10.0)
+
+        // Co-located markers at identical GPS: should choose SpiderfyInPlace
+        val colocatedCoords = listOf(
+            com.example.ui.latLonToNormalized(48.1351, 11.5820),
+            com.example.ui.latLonToNormalized(48.1351, 11.5820),
+            com.example.ui.latLonToNormalized(48.1351, 11.5820)
+        )
+        val colocatedAction = com.example.ui.computeClusterExpansionTarget(
+            coords = colocatedCoords,
+            currentZoom = 12.0,
+            viewportWidth = 1080f,
+            viewportHeight = 1920f,
+            tileSizePx = 768f,
+            clusterRadiusPx = 144f
+        )
+        assertTrue("Co-located markers should spiderfy in-place", colocatedAction is com.example.ui.ClusterExpansionAction.SpiderfyInPlace)
+
+        // Spiderfy offsets must be non-overlapping
+        val offsets = com.example.ui.computeSpiderfyOffsets(count = 10, baseRadiusPx = 150f, itemDiameterPx = 100f)
+        assertEquals(10, offsets.size)
+        for (i in offsets.indices) {
+            for (j in i + 1 until offsets.size) {
+                val dist = kotlin.math.hypot((offsets[i].x - offsets[j].x).toDouble(), (offsets[i].y - offsets[j].y).toDouble())
+                assertTrue("Spiderfy items $i and $j should not overlap (dist=$dist)", dist >= 95.0)
+            }
+        }
+
+        // UI test: clicking a co-located cluster in MapBrowserDialog expands individual clickable markers
+        val colocatedMedia = listOf(
+            ApiMedia(
+                id = 901,
+                name = "spot_1.jpg",
+                parentPath = "Trip",
+                metadata = ApiMediaMetadata(
+                    size = ApiSize(1920, 1080),
+                    creationDate = 1715000000000L,
+                    gps = ApiGPSData(latitude = 48.1351, longitude = 11.5820)
+                )
+            ),
+            ApiMedia(
+                id = 902,
+                name = "spot_2.jpg",
+                parentPath = "Trip",
+                metadata = ApiMediaMetadata(
+                    size = ApiSize(1920, 1080),
+                    creationDate = 1715000060000L,
+                    gps = ApiGPSData(latitude = 48.1351, longitude = 11.5820)
+                )
+            ),
+            ApiMedia(
+                id = 903,
+                name = "spot_3.jpg",
+                parentPath = "Trip",
+                metadata = ApiMediaMetadata(
+                    size = ApiSize(1920, 1080),
+                    creationDate = 1715000120000L,
+                    gps = ApiGPSData(latitude = 48.1351, longitude = 11.5820)
+                )
+            )
+        )
+
+        composeTestRule.setContent {
+            MyApplicationTheme(themeColorOption = "Blue", darkTheme = true, isOledMode = false) {
+                com.example.ui.MapBrowserDialog(
+                    mediaList = colocatedMedia,
+                    viewModel = vm,
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        // Cluster bubble shows "3" and clicking it spiderfies into 3 individual markers + close hub
+        composeTestRule.onNodeWithText("3").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("map_spiderfy_close").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("map_spiderfy_item_901").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("map_spiderfy_item_902").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("map_spiderfy_item_903").assertIsDisplayed()
+
+        // Clicking the center collapse hub collapses the spiderfied ring back into the cluster
+        composeTestRule.onNodeWithTag("map_spiderfy_close").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("map_spiderfy_close").assertDoesNotExist()
+        composeTestRule.onNodeWithText("3").assertIsDisplayed()
+    }
+
+    @Test
+    fun `Settings Server tab renders clean readable single-line labels and editable suffix fields`() {
+        prefs.serverUrl = "https://gallery.example.com"
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        vm.setSelectedSettingsTab(2) // Server tab
+
+        composeTestRule.setContent {
+            MyApplicationTheme(themeColorOption = "White", darkTheme = true, isOledMode = true) {
+                com.example.ui.SettingsTabContent(
+                    viewModel = vm,
+                    onOpenAbout = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_local_server_input").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("settings_default_root_path_input").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("settings_thumb_suffix_input").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("settings_preload_suffix_input").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("settings_video_suffix_input").performScrollTo().assertIsDisplayed()
+
+        composeTestRule.onNodeWithText("Thumbnail Path Suffix").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Fullscreen Preload Suffix").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Video Path Suffix").assertIsDisplayed()
+    }
+
+    @Test
+    fun `Map route playback advances smoothly across multiple stops without stalling and pauses on tap`() {
+        prefs.autoCheckUpdates = false
+        prefs.slideshowDuration = 1
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        val routeMedia = listOf(
+            ApiMedia(
+                id = 201,
+                name = "stop_one.jpg",
+                parentPath = "Route",
+                metadata = ApiMediaMetadata(
+                    creationDate = 1715000000000L,
+                    gps = ApiGPSData(48.1351, 11.5820)
+                )
+            ),
+            ApiMedia(
+                id = 202,
+                name = "stop_two.jpg",
+                parentPath = "Route",
+                metadata = ApiMediaMetadata(
+                    creationDate = 1715003600000L,
+                    gps = ApiGPSData(48.2082, 16.3738)
+                )
+            ),
+            ApiMedia(
+                id = 203,
+                name = "stop_three.jpg",
+                parentPath = "Route",
+                metadata = ApiMediaMetadata(
+                    creationDate = 1715007200000L,
+                    gps = ApiGPSData(47.3769, 8.5417)
+                )
+            )
+        )
+
+        composeTestRule.setContent {
+            MyApplicationTheme(themeColorOption = "Blue", darkTheme = true, isOledMode = false) {
+                com.example.ui.MapBrowserDialog(
+                    mediaList = routeMedia,
+                    viewModel = vm,
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("stop_one.jpg").assertIsDisplayed()
+
+        // Start playback
+        composeTestRule.onNodeWithTag("map_play_pause_button").performClick()
+        composeTestRule.waitForIdle()
+
+        // Advance past first stop dwell (650ms) so playback moves cleanly to stop 2
+        composeTestRule.mainClock.advanceTimeBy(800L)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("stop_two.jpg").assertIsDisplayed()
+
+        // Advance past stop 2 flight+dwell (1100ms) so playback reaches stop 3
+        composeTestRule.mainClock.advanceTimeBy(1200L)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("stop_three.jpg").assertIsDisplayed()
+
+        // Finish route, restart playback, and verify tapping a timeline item pauses playback
+        composeTestRule.mainClock.advanceTimeBy(1000L)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("map_play_pause_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("map_timeline_item_0").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.mainClock.advanceTimeBy(1500L)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("stop_one.jpg").assertIsDisplayed()
+    }
+
+    @Test
+    fun `MapBrowserDialog safely handles large co-located clusters via +N picker and ignores invalid or duplicate GPS`() {
+        prefs.autoCheckUpdates = false
+        val vm = GalleryViewModel(context.applicationContext as Application)
+
+        val largeColocatedPlusInvalid = buildList {
+            for (i in 1..15) {
+                add(
+                    ApiMedia(
+                        id = 500 + i,
+                        name = "burst_$i.jpg",
+                        parentPath = "Burst",
+                        metadata = ApiMediaMetadata(
+                            creationDate = 1715000000000L + i * 1000L,
+                            gps = ApiGPSData(48.1351, 11.5820)
+                        )
+                    )
+                )
+            }
+            // Duplicate of existing item + NaN/out-of-bounds GPS items should not crash composition or projection
+            add(first())
+            add(
+                ApiMedia(
+                    id = 998,
+                    name = "nan_gps.jpg",
+                    parentPath = "Broken",
+                    metadata = ApiMediaMetadata(
+                        gps = ApiGPSData(Double.NaN, 11.5820)
+                    )
+                )
+            )
+            add(
+                ApiMedia(
+                    id = 999,
+                    name = "oob_gps.jpg",
+                    parentPath = "Broken",
+                    metadata = ApiMediaMetadata(
+                        gps = ApiGPSData(120.0, Double.POSITIVE_INFINITY)
+                    )
+                )
+            )
+        }
+
+        composeTestRule.setContent {
+            MyApplicationTheme(themeColorOption = "Blue", darkTheme = true, isOledMode = false) {
+                com.example.ui.MapBrowserDialog(
+                    mediaList = largeColocatedPlusInvalid,
+                    viewModel = vm,
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        // Cluster badge shows deduplicated 15 items; clicking spiderfies and renders "+4" overflow hub
+        composeTestRule.onNodeWithText("15").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("map_spiderfy_close").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("map_spiderfy_more").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("map_cluster_picker").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("map_cluster_picker_item_501").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("map_cluster_picker_close").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("map_cluster_picker").assertDoesNotExist()
     }
 }

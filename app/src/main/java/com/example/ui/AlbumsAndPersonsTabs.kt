@@ -621,7 +621,28 @@ fun PersonItem(
         onClick = onClick,
         modifier = modifier,
         topEndOverlay = if (!tvCapabilities.allowFavoriteMarking) {
-            null
+            if (isFav) {
+                {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp)
+                            .size(30.dp)
+                            .background(Color.Black.copy(alpha = 0.45f), CircleShape)
+                            .testTag("person_favorite_indicator_${person.name}"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Star,
+                            contentDescription = stringResource(R.string.favorite),
+                            tint = Color(0xFFFFD54F),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            } else {
+                null
+            }
         } else {
             {
                 IconButton(

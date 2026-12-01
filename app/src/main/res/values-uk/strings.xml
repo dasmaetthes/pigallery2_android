@@ -62,6 +62,7 @@
     <string name="advanced_search_builder">Розширений пошук</string>
     <string name="close_search">Закрити пошук</string>
     <string name="toggle_favorite">Перемкнути вибране</string>
+    <string name="favorite">Обране</string>
     <string name="map_view">Карта</string>
     <string name="sort_options">Сортування</string>
     <string name="more_options">Більше опцій</string>
@@ -225,7 +226,7 @@
     <string name="download">Завантажити</string>
     <string name="video_playback_failed">Помилка відтворення. Потік може не підтримуватися.</string>
     <string name="buffering_video">Буферизація відео…</string>
-    <string name="metadata_info">Інформація про метадані</string>
+    <string name="metadata_info">Метадані</string>
     <string name="meta_filename">Ім\'я файлу</string>
     <string name="meta_folder">Тека</string>
     <string name="meta_file_size">Розмір файлу</string>
@@ -287,8 +288,9 @@
     <string name="server_configuration">Налаштування сервера</string>
     <string name="primary_server_url">URL основного сервера</string>
     <string name="primary_server_placeholder">https://gallery.example.com</string>
-    <string name="local_server_label">Локальний сервер (оптимально для домашнього Wi-Fi)</string>
+    <string name="local_server_label">URL локального сервера</string>
     <string name="local_server_placeholder">http://192.168.178.50:3000</string>
+    <string name="local_server_hint">Необов\'язково, оптимально для домашнього Wi-Fi.</string>
     <string name="username_optional">Ім\'я користувача (необов\'язково)</string>
     <string name="password_optional">Пароль (необов\'язково)</string>
     <string name="toggle_password">Показати або приховати пароль</string>
@@ -366,12 +368,17 @@
     <string name="logged_in_as">Вхід виконано як: %1$s</string>
     <string name="demo_public_user">Демо / Публічний користувач</string>
     <string name="path_configuration">Налаштування шляхів</string>
-    <string name="default_root_path_label">Кореневий шлях за замовчуванням (напр., \'Photos/2023\')</string>
+    <string name="default_root_path_label">Кореневий шлях</string>
+    <string name="default_root_path_placeholder">Photos/2023</string>
     <string name="leave_empty_root_hint">Залиште порожнім для кореневої галереї.</string>
     <string name="api_suffix_configuration">Налаштування суфіксів API</string>
-    <string name="thumb_suffix_label">Суфікс мініатюр (напр., 320)</string>
-    <string name="preload_suffix_label">Суфікс попереднього завантаження (напр., 720; порожньо — вимкнути)</string>
+    <string name="thumb_suffix_label">Суфікс мініатюр</string>
+    <string name="thumb_suffix_placeholder">напр., 320</string>
+    <string name="preload_suffix_label">Суфікс попереднього завантаження</string>
+    <string name="preload_suffix_placeholder">напр., 720</string>
+    <string name="preload_suffix_hint">Залиште порожнім, щоб вимкнути.</string>
     <string name="video_suffix_label">Суфікс шляху відео</string>
+    <string name="video_suffix_placeholder">bestFit</string>
     <string name="storage">Сховище</string>
     <string name="cache">Кеш</string>
     <string name="currently_used">Зараз використано: %1$s</string>
@@ -538,7 +545,6 @@
     <string name="month_label">Місяць</string>
     <string name="all_years">Усі роки</string>
     <string name="all_months">Усі місяці</string>
-    <string name="search_in_period">Пошук за період</string>
     <string name="empty_date_period_title">Немає медіа за цей період</string>
     <string name="empty_date_period_subtitle">За обраний період фото чи відео не знайдено.</string>
     <string name="empty_guidance_date">Порада: оберіть інший рік чи місяць угорі або потягніть вниз для оновлення.</string>

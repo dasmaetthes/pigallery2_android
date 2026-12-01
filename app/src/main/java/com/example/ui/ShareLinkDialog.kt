@@ -431,12 +431,10 @@ fun ShareLinkDialog(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(4.dp))
                                         .clickable(enabled = !isCreating) {
                                             unitMenuExpanded = true
                                         }
                                         .testTag("share_validity_unit_dropdown")
-                                        .tvFocus(shape = RoundedCornerShape(4.dp))
                                 ) {
                                     OutlinedTextField(
                                         value = stringResource(selectedUnit.labelResId()),
@@ -444,7 +442,13 @@ fun ShareLinkDialog(
                                         readOnly = true,
                                         enabled = false,
                                         singleLine = true,
-                                        label = { Text(stringResource(R.string.share_validity_unit_label)) },
+                                        label = {
+                                            Text(
+                                                text = stringResource(R.string.share_validity_unit_label),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
                                         trailingIcon = {
                                             Icon(
                                                 imageVector = Icons.Default.ArrowDropDown,

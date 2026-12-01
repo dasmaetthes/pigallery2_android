@@ -1,6 +1,15 @@
 package com.example.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -45,12 +54,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -60,6 +73,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -79,7 +93,7 @@ data class MediaCardSurfaceStyle(
     val contentColor: Color,
     val tonalElevation: Dp,
     val shadowElevation: Dp,
-    val border: BorderStroke
+    val border: BorderStroke? = null
 )
 
 /**
@@ -181,10 +195,7 @@ object GalleryCardDefaults {
     )
 
     @Composable
-    fun collectionCardBorder(): BorderStroke = BorderStroke(
-        width = 0.75.dp,
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-    )
+    fun collectionCardBorder(): BorderStroke? = null
 
     @Composable
     fun mediaCardColors(): CardColors = CardDefaults.cardColors(
@@ -204,10 +215,10 @@ object GalleryCardDefaults {
     fun mediaCardBorder(
         isSelected: Boolean,
         isFocused: Boolean = false
-    ): BorderStroke = when {
+    ): BorderStroke? = when {
         isFocused -> BorderStroke(3.dp, MaterialTheme.colorScheme.primary)
         isSelected -> BorderStroke(3.dp, MaterialTheme.colorScheme.primary)
-        else -> BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        else -> null
     }
 
     @Composable
@@ -426,7 +437,9 @@ fun MediaGridCard(
     val effectiveSelected = tvCapabilities.allowMultiSelect && isSelected
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    val isFocused by interactionSource.collectIsFocusedAsState()
+    val isInteractionFocused by interactionSource.collectIsFocusedAsState()
+    var hasModifierFocus by remember { mutableStateOf(false) }
+    val isFocused = isInteractionFocused || hasModifierFocus
 
     val surfaceStyle = GalleryCardDefaults.mediaCardSurfaceStyle(
         cornerRadius = cornerRadiusDp,
@@ -439,7 +452,7 @@ fun MediaGridCard(
         label = "mediaCardTonalElevation"
     )
     val animatedShadowElevation by animateDpAsState(
-        targetValue = surfaceStyle.shadowElevation,
+        targetValue = if (tvCapabilities.isTvMode && isFocused) 8.dp else surfaceStyle.shadowElevation,
         label = "mediaCardShadowElevation"
     )
 
@@ -493,6 +506,7 @@ fun MediaGridCard(
         .fillMaxWidth()
         .aspectRatio(effectiveRatio)
         .tvFocus(shape = surfaceStyle.shape, scaleOnFocus = true)
+        .onFocusChanged { hasModifierFocus = it.hasFocus }
         .then(clickModifier)
 
     Surface(
@@ -545,24 +559,53 @@ fun MediaGridCard(
                 )
             }
 
-            // Unified video play overlay & duration pill
+            // Unified video play overlay & duration pill (with crisp TV focus highlight)
             if (media.isVideo) {
+                val videoBadgeScale by animateFloatAsState(
+                    targetValue = if (tvCapabilities.isTvMode && isFocused) 1.14f else 1f,
+                    animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+                    label = "tvVideoBadgeScale"
+                )
+                val videoBadgeContainer by animateColorAsState(
+                    targetValue = if (tvCapabilities.isTvMode && isFocused) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        Color.Black.copy(alpha = 0.52f)
+                    },
+                    label = "tvVideoBadgeColor"
+                )
+                val videoBadgeIconTint by animateColorAsState(
+                    targetValue = if (tvCapabilities.isTvMode && isFocused) {
+                        MaterialTheme.colorScheme.onPrimary
+                    } else {
+                        Color.White
+                    },
+                    label = "tvVideoBadgeTint"
+                )
+
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.2f)),
+                        .background(
+                            if (tvCapabilities.isTvMode && isFocused) Color.Black.copy(alpha = 0.10f)
+                            else Color.Black.copy(alpha = 0.2f)
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     Box(
                         modifier = Modifier
                             .size(38.dp)
-                            .background(Color.Black.copy(alpha = 0.52f), CircleShape),
+                            .graphicsLayer {
+                                scaleX = videoBadgeScale
+                                scaleY = videoBadgeScale
+                            }
+                            .background(videoBadgeContainer, CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.PlayArrow,
                             contentDescription = stringResource(R.string.video_cd),
-                            tint = Color.White,
+                            tint = videoBadgeIconTint,
                             modifier = Modifier.size(24.dp)
                         )
                     }
@@ -572,9 +615,9 @@ fun MediaGridCard(
                 if (durationStr.isNotEmpty()) {
                     Box(
                         modifier = Modifier
-                            .align(Alignment.BottomEnd)
+                            .align(if (tvCapabilities.isTvMode && isFocused) Alignment.TopEnd else Alignment.BottomEnd)
                             .padding(6.dp)
-                            .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(6.dp))
+                            .background(Color.Black.copy(alpha = 0.68f), RoundedCornerShape(6.dp))
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
                         Text(
@@ -582,6 +625,37 @@ fun MediaGridCard(
                             color = Color.White,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
+            // Focused item caption scrim on Android TV for effortless 10-foot identification
+            if (tvCapabilities.isTvMode) {
+                AnimatedVisibility(
+                    visible = isFocused,
+                    enter = fadeIn() + slideInVertically { it / 2 },
+                    exit = fadeOut() + slideOutVertically { it / 2 },
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f))
+                                )
+                            )
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                            .testTag("media_card_focus_caption")
+                    ) {
+                        Text(
+                            text = media.name,
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }

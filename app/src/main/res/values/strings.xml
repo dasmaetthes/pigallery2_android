@@ -62,6 +62,7 @@
     <string name="advanced_search_builder">Advanced Search Builder</string>
     <string name="close_search">Close Search</string>
     <string name="toggle_favorite">Toggle favorite</string>
+    <string name="favorite">Favorite</string>
     <string name="map_view">Map View</string>
     <string name="sort_options">Sort Options</string>
     <string name="more_options">More Options</string>
@@ -225,7 +226,7 @@
     <string name="download">Download</string>
     <string name="video_playback_failed">Playback failed. Stream might be unsupported.</string>
     <string name="buffering_video">Buffering video…</string>
-    <string name="metadata_info">Metadata Info</string>
+    <string name="metadata_info">Metadata</string>
     <string name="meta_filename">Filename</string>
     <string name="meta_folder">Folder</string>
     <string name="meta_file_size">File Size</string>
@@ -287,8 +288,9 @@
     <string name="server_configuration">Server Configuration</string>
     <string name="primary_server_url">Primary Server URL</string>
     <string name="primary_server_placeholder">https://gallery.example.com</string>
-    <string name="local_server_label">Local Server (Optimal for Home Wi-Fi)</string>
+    <string name="local_server_label">Local Server URL</string>
     <string name="local_server_placeholder">http://192.168.178.50:3000</string>
+    <string name="local_server_hint">Optional, ideal for faster home Wi-Fi access.</string>
     <string name="username_optional">Username (Optional)</string>
     <string name="password_optional">Password (Optional)</string>
     <string name="toggle_password">Toggle password</string>
@@ -366,12 +368,17 @@
     <string name="logged_in_as">Logged in as: %1$s</string>
     <string name="demo_public_user">Demo / Public User</string>
     <string name="path_configuration">Path Configuration</string>
-    <string name="default_root_path_label">Default Root Path (e.g. \'Photos/2023\')</string>
+    <string name="default_root_path_label">Default Root Path</string>
+    <string name="default_root_path_placeholder">Photos/2023</string>
     <string name="leave_empty_root_hint">Leave empty for root gallery.</string>
     <string name="api_suffix_configuration">API Suffix Configuration</string>
-    <string name="thumb_suffix_label">Thumbnail Path Suffix (e.g., 320)</string>
-    <string name="preload_suffix_label">Fullscreen Preload Size Suffix (e.g., 720; empty to disable)</string>
+    <string name="thumb_suffix_label">Thumbnail Path Suffix</string>
+    <string name="thumb_suffix_placeholder">e.g., 320</string>
+    <string name="preload_suffix_label">Fullscreen Preload Suffix</string>
+    <string name="preload_suffix_placeholder">e.g., 720</string>
+    <string name="preload_suffix_hint">Leave empty to disable preloading.</string>
     <string name="video_suffix_label">Video Path Suffix</string>
+    <string name="video_suffix_placeholder">bestFit</string>
     <string name="storage">Storage</string>
     <string name="cache">Cache</string>
     <string name="currently_used">Currently used: %1$s</string>
@@ -538,7 +545,6 @@
     <string name="month_label">Month</string>
     <string name="all_years">All years</string>
     <string name="all_months">All months</string>
-    <string name="search_in_period">Search in period</string>
     <string name="empty_date_period_title">No media for this period</string>
     <string name="empty_date_period_subtitle">No photos or videos matched the selected date range.</string>
     <string name="empty_guidance_date">Tip: Choose another year or month above, or pull down to refresh.</string>

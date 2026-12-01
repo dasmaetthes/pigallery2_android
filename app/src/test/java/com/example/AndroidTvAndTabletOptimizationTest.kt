@@ -9,12 +9,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -31,6 +33,8 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -54,6 +58,7 @@ import com.example.data.ApiMediaMetadata
 import com.example.data.ApiPerson
 import com.example.data.ApiPersonCache
 import com.example.data.ApiSize
+import com.example.data.ApiSubFolder
 import com.example.data.PreferencesManager
 import com.example.data.ShareTarget
 import com.example.ui.AboutScreen
@@ -61,6 +66,7 @@ import com.example.ui.ActiveTab
 import com.example.ui.AdvancedQueryBuilderDialog
 import com.example.ui.AlbumsUiState
 import com.example.ui.CollectionCard
+import com.example.ui.GalleryContentGrid
 import com.example.ui.GalleryScreen
 import com.example.ui.GalleryUiState
 import com.example.ui.GalleryViewModel
@@ -73,6 +79,10 @@ import com.example.ui.ShareLinkDialog
 import com.example.ui.ShareLinkUiState
 import com.example.ui.TvVideoControlsBar
 import com.example.ui.UnifiedGlobalTopAppBar
+import com.example.ui.buildTvGridFocusModel
+import com.example.ui.calculateTvGalleryLayoutMetrics
+import com.example.ui.galleryFolderGridKey
+import com.example.ui.galleryMediaGridKey
 import com.example.ui.tvFocus
 import com.example.ui.tvSlider
 import com.example.util.DeviceUtils
@@ -80,7 +90,9 @@ import com.example.util.LocalIsAndroidTv
 import com.example.util.TvModeHelper
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Folder
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -315,33 +327,47 @@ class AndroidTvAndTabletOptimizationTest {
     }
 
     @Test
-    fun `Android TV hides Person favorite toggle while non-TV displays it`() {
+    fun `Android TV shows read-only favorite star on favorite Person without toggle while non-TV shows interactive toggle`() {
         val vm = GalleryViewModel(context.applicationContext as Application)
-        val person = ApiPerson(id = 5, name = "Anna", isFavourite = true, cache = ApiPersonCache(count = 12))
+        val favPerson = ApiPerson(id = 5, name = "Anna", isFavourite = true, cache = ApiPersonCache(count = 12))
+        val nonFavPerson = ApiPerson(id = 6, name = "Bob", isFavourite = false, cache = ApiPersonCache(count = 4))
 
-        var isTvState = true
         val tvModeState = androidx.compose.runtime.mutableStateOf(true)
 
         composeTestRule.setContent {
             MaterialTheme {
                 CompositionLocalProvider(LocalIsAndroidTv provides tvModeState.value) {
-                    PersonItem(
-                        person = person,
-                        viewModel = vm,
-                        onClick = {}
-                    )
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        PersonItem(
+                            person = favPerson,
+                            viewModel = vm,
+                            onClick = {},
+                            modifier = Modifier.weight(1f)
+                        )
+                        PersonItem(
+                            person = nonFavPerson,
+                            viewModel = vm,
+                            onClick = {},
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }
 
         composeTestRule.waitForIdle()
+        // On TV: interactive toggle button does not exist, but read-only favorite indicator shows only for favorite person
         composeTestRule.onNodeWithTag("person_favorite_button_Anna").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("person_favorite_button_Bob").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("person_favorite_indicator_Anna", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("person_favorite_indicator_Bob", useUnmergedTree = true).assertDoesNotExist()
 
+        // On non-TV: interactive favorite toggle buttons appear instead of read-only TV indicator
         tvModeState.value = false
-        isTvState = false
         composeTestRule.waitForIdle()
-        assertFalse(isTvState)
+        composeTestRule.onNodeWithTag("person_favorite_indicator_Anna", useUnmergedTree = true).assertDoesNotExist()
         composeTestRule.onNodeWithTag("person_favorite_button_Anna").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("person_favorite_button_Bob").assertIsDisplayed()
     }
 
     @Test
@@ -452,7 +478,7 @@ class AndroidTvAndTabletOptimizationTest {
 
     @Test
     @Config(qualifiers = "w411dp-h891dp-port")
-    fun `MediaViewerDialog on Compact Phone Portrait uses bottom sheet for metadata`() {
+    fun `MediaViewerDialog on Compact Phone Portrait uses bottom sheet with Metadata title and sectioned cards without duplicate chips`() {
         val vm = GalleryViewModel(context.applicationContext as Application)
         vm.selectMedia(sampleGeotaggedMedia, listOf(sampleGeotaggedMedia))
 
@@ -475,6 +501,16 @@ class AndroidTvAndTabletOptimizationTest {
 
         composeTestRule.onNodeWithTag("metadata_bottom_sheet").assertIsDisplayed()
         composeTestRule.onNodeWithTag("metadata_side_panel").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Metadata").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Metadata Info").assertDoesNotExist()
+        // Sectioned bordered layout is active in phone portrait mode too
+        composeTestRule.onNodeWithTag("metadata_section_file").assertIsDisplayed()
+        // No duplicated quick-chip dimensions pill ("4000 × 3000" without "px")
+        composeTestRule.onNodeWithText("4000 × 3000").assertDoesNotExist()
+        composeTestRule.onNodeWithText("4000 × 3000 px").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("metadata_section_camera").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("metadata_section_location").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("metadata_section_tags").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -1227,5 +1263,538 @@ class AndroidTvAndTabletOptimizationTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("tv_video_current_time").assertTextEquals("0:10")
         composeTestRule.onNodeWithTag("tv_video_seek_feedback_badge").assertIsDisplayed()
+    }
+
+    @Test
+    fun `calculateTvGalleryLayoutMetrics adapts columns and overscan padding responsively across TV widths`() {
+        // Compact TV viewport (~560dp available): enforces ergonomic min tile width & 14dp min spacing
+        val compact = calculateTvGalleryLayoutMetrics(
+            availableWidth = 560.dp,
+            preferredColumns = 6,
+            baseSpacingDp = 4.dp
+        )
+        assertTrue("Expected compact TV columns to be clamped <= 3, got ${compact.columns}", compact.columns in 2..3)
+        assertEquals(14.dp, compact.itemSpacing)
+
+        // Standard 720p/1080p TV viewport (~860dp available after NavigationRail)
+        val standardTv = calculateTvGalleryLayoutMetrics(
+            availableWidth = 860.dp,
+            preferredColumns = 5,
+            baseSpacingDp = 8.dp
+        )
+        assertTrue("Expected standard TV columns to fit comfortably (4..5), got ${standardTv.columns}", standardTv.columns in 4..5)
+        assertEquals(14.dp, standardTv.itemSpacing)
+
+        // Large/4K TV viewport (~1280dp available): honors higher user preference up to max 7
+        val wideTv = calculateTvGalleryLayoutMetrics(
+            availableWidth = 1280.dp,
+            preferredColumns = 6,
+            baseSpacingDp = 18.dp
+        )
+        assertEquals(6, wideTv.columns)
+        assertEquals(18.dp, wideTv.itemSpacing)
+
+        // Low preference on standard TV still keeps at least 3 columns for 10-foot overview
+        val minBoundTv = calculateTvGalleryLayoutMetrics(
+            availableWidth = 860.dp,
+            preferredColumns = 1,
+            baseSpacingDp = 6.dp
+        )
+        assertEquals(3, minBoundTv.columns)
+    }
+
+    @Test
+    fun `buildTvGridFocusModel bridges unequal-length subfolder and date-grouped rows without dead spots`() {
+        val subfolders = (0 until 4).map { idx ->
+            ApiSubFolder(id = idx, name = "Trip $idx", path = "Trips/Trip$idx", mediaCount = 10)
+        }
+        val mayPhoto = ApiMedia(id = 1, name = "may_1.jpg", parentPath = "Trips", metadata = ApiMediaMetadata())
+        val mayVideo = ApiMedia(
+            id = 2,
+            name = "may_2.mp4",
+            parentPath = "Trips",
+            metadata = ApiMediaMetadata(duration = 45_000.0)
+        )
+        val aprItems = (3..5).map { id ->
+            ApiMedia(id = id, name = "apr_$id.jpg", parentPath = "Trips", metadata = ApiMediaMetadata())
+        }
+
+        val grouped = linkedMapOf(
+            "May 2025" to listOf(mayPhoto, mayVideo),
+            "April 2025" to aprItems
+        )
+
+        val model = buildTvGridFocusModel(
+            columns = 4,
+            subfolders = subfolders,
+            isDateSort = true,
+            groupedMedia = grouped,
+            mediaList = listOf(mayPhoto, mayVideo) + aprItems
+        )
+
+        val folder0Key = galleryFolderGridKey(subfolders[0], 0)
+        val folder3Key = galleryFolderGridKey(subfolders[3], 3)
+        val may0Key = galleryMediaGridKey(mayPhoto, 0, sectionKey = "May 2025")
+        val may1Key = galleryMediaGridKey(mayVideo, 1, sectionKey = "May 2025")
+        val apr1Key = galleryMediaGridKey(aprItems[1], 1, sectionKey = "April 2025")
+        val apr2Key = galleryMediaGridKey(aprItems[2], 2, sectionKey = "April 2025")
+
+        // Subfolder row has 4 items, May row has 2 items, April row has 3 items
+        assertEquals(3, model.rows.size)
+        assertEquals(folder0Key, model.firstItemKey)
+        assertNull(model.leftKey(folder0Key))
+        assertNull(model.upKey(folder0Key))
+        assertTrue(model.isLastInRow(folder3Key))
+        assertFalse(model.isLastRow(folder3Key))
+
+        // Pressing Down from col 3 of subfolders clamps smoothly to col 1 (mayVideo) of 2-item May row
+        assertEquals(may1Key, model.downKey(folder3Key))
+        // Pressing Left from mayVideo moves to mayPhoto; Right on mayVideo is row end
+        assertEquals(may0Key, model.leftKey(may1Key))
+        assertNull(model.rightKey(may1Key))
+        assertTrue(model.isLastInRow(may1Key))
+        // Pressing Down from col 1 (mayVideo) lands cleanly on col 1 of April row
+        assertEquals(apr1Key, model.downKey(may1Key))
+        // Bottom row flags prevent focus escaping downward
+        assertTrue(model.isLastRow(apr2Key))
+        assertNull(model.downKey(apr2Key))
+    }
+
+    @OptIn(ExperimentalTestApi::class, ExperimentalComposeUiApi::class)
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land")
+    fun `GalleryContentGrid on Android TV transitions focus smoothly across photos videos subfolders and unequal rows`() {
+        prefs.setMediaSortBy("global", "date")
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        // Ensure 4 landscape columns so 4 subfolders fill row 0 cleanly
+        vm.setItemsPerRowLandscape(4)
+
+        val subfolders = (0 until 4).map { idx ->
+            ApiSubFolder(id = idx, name = "Folder $idx", path = "Root/Folder$idx", mediaCount = idx + 1)
+        }
+        // Two sections: 2 items in May 2025 (photo + video), 3 items in April 2025 (photo + video + photo)
+        val may2025Ms = 1747000000000L // May 2025
+        val apr2025Ms = 1744000000000L // Apr 2025
+        val mayPhoto = ApiMedia(
+            id = 501,
+            name = "sunset_alps.jpg",
+            parentPath = "Root",
+            metadata = ApiMediaMetadata(creationDate = may2025Ms)
+        )
+        val mayVideo = ApiMedia(
+            id = 502,
+            name = "glacier_drone.mp4",
+            parentPath = "Root",
+            metadata = ApiMediaMetadata(creationDate = may2025Ms - 10_000L, duration = 65_000.0)
+        )
+        val aprPhoto1 = ApiMedia(
+            id = 503,
+            name = "valley_trail.jpg",
+            parentPath = "Root",
+            metadata = ApiMediaMetadata(creationDate = apr2025Ms)
+        )
+        val aprVideo = ApiMedia(
+            id = 504,
+            name = "waterfall_clip.mp4",
+            parentPath = "Root",
+            metadata = ApiMediaMetadata(creationDate = apr2025Ms - 10_000L, duration = 32_000.0)
+        )
+        val aprPhoto2 = ApiMedia(
+            id = 505,
+            name = "summit_view.jpg",
+            parentPath = "Root",
+            metadata = ApiMediaMetadata(creationDate = apr2025Ms - 20_000L)
+        )
+        val mediaList = listOf(mayPhoto, mayVideo, aprPhoto1, aprVideo, aprPhoto2)
+
+        val clickedMedia = mutableListOf<Int>()
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(LocalIsAndroidTv provides true) {
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        Button(
+                            onClick = {},
+                            modifier = Modifier.testTag("test_rail_button")
+                        ) {
+                            Text("Rail")
+                        }
+                        Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                            GalleryContentGrid(
+                                subfolders = subfolders,
+                                mediaList = mediaList,
+                                viewModel = vm,
+                                onFolderClick = {},
+                                onMediaClick = { media -> media.id?.let { clickedMedia.add(it) } }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Advance past auto-focus delay
+        composeTestRule.mainClock.advanceTimeBy(200)
+        composeTestRule.waitForIdle()
+
+        // Responsive TV grid is rendered and auto-focuses the first subfolder
+        composeTestRule.onNodeWithTag("tv_gallery_grid").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("gallery_folder_card_0").assertIsFocused()
+
+        // Move Right across all 4 subfolders to the rightmost tile
+        composeTestRule.onNodeWithTag("gallery_folder_card_0").performKeyInput { pressKey(Key.DirectionRight) }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("gallery_folder_card_1").assertIsFocused()
+
+        composeTestRule.onNodeWithTag("gallery_folder_card_1").performKeyInput { pressKey(Key.DirectionRight) }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("gallery_folder_card_2").assertIsFocused()
+
+        composeTestRule.onNodeWithTag("gallery_folder_card_2").performKeyInput { pressKey(Key.DirectionRight) }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("gallery_folder_card_3").assertIsFocused()
+
+        // Pressing Right on the last tile in the row stays cleanly on that tile (FocusRequester.Cancel)
+        composeTestRule.onNodeWithTag("gallery_folder_card_3").performKeyInput { pressKey(Key.DirectionRight) }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("gallery_folder_card_3").assertIsFocused()
+
+        // Pressing Down from col 3 of subfolders smoothly bridges to col 1 (mayVideo) of the shorter 2-item May row
+        composeTestRule.onNodeWithTag("gallery_folder_card_3").performKeyInput { pressKey(Key.DirectionDown) }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("gallery_media_card_502").assertIsFocused()
+        // Focused TV video card reveals its bottom caption overlay
+        composeTestRule.onNodeWithTag("media_card_focus_caption", useUnmergedTree = true).assertIsDisplayed()
+
+        // Pressing Left transitions smoothly from video tile (502) to photo tile (501)
+        composeTestRule.onNodeWithTag("gallery_media_card_502").performKeyInput { pressKey(Key.DirectionLeft) }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("gallery_media_card_501").assertIsFocused()
+        composeTestRule.onNodeWithTag("media_card_focus_caption", useUnmergedTree = true).assertIsDisplayed()
+
+        // Pressing Down moves smoothly across the date header into the April 2025 row (503)
+        composeTestRule.onNodeWithTag("gallery_media_card_501").performKeyInput { pressKey(Key.DirectionDown) }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("gallery_media_card_503").assertIsFocused()
+
+        // Pressing Down again on the bottom row stays cleanly anchored (no dead-spot escape)
+        composeTestRule.onNodeWithTag("gallery_media_card_503").performKeyInput { pressKey(Key.DirectionDown) }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("gallery_media_card_503").assertIsFocused()
+
+        // Pressing Right moves to video tile 504, then clicking opens it
+        composeTestRule.onNodeWithTag("gallery_media_card_503").performKeyInput { pressKey(Key.DirectionRight) }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("gallery_media_card_504").assertIsFocused()
+        composeTestRule.onNodeWithTag("gallery_media_card_504").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(listOf(504), clickedMedia)
+
+        // Move Left to col 0 (503), then Left again to exit to the NavigationRail button,
+        // then Right back into the grid -> focusRestorer returns focus cleanly to 503
+        composeTestRule.onNodeWithTag("gallery_media_card_504").performKeyInput { pressKey(Key.DirectionLeft) }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("gallery_media_card_503").assertIsFocused()
+
+        composeTestRule.onNodeWithTag("gallery_media_card_503").performKeyInput { pressKey(Key.DirectionLeft) }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("test_rail_button").assertIsFocused()
+
+        composeTestRule.onNodeWithTag("test_rail_button").performKeyInput { pressKey(Key.DirectionRight) }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("gallery_media_card_503").assertIsFocused()
+    }
+
+    @OptIn(ExperimentalTestApi::class, ExperimentalComposeUiApi::class)
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land")
+    fun `Android TV search D-pad reaches Execute Search button after typing, down-navigation, or picking a suggestion`() {
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        vm.isSearchActive.value = true
+        vm.showSearchSuggestions.value = true
+        vm.updateSearchQueryText("Alps")
+        vm.searchSuggestions.value = listOf("place:Alps", "keyword:Summer")
+
+        val sampleDirectory = ApiDirectory(
+            id = 1,
+            name = "Root",
+            path = "",
+            directories = emptyList(),
+            media = listOf(sampleGeotaggedMedia)
+        )
+
+        var executedCount = 0
+
+        composeTestRule.setContent {
+            val searchQuery by vm.searchQuery.collectAsState()
+            val showSuggestions by vm.showSearchSuggestions.collectAsState()
+            val suggestions by vm.searchSuggestions.collectAsState()
+            var tfv by remember {
+                mutableStateOf(
+                    androidx.compose.ui.text.input.TextFieldValue(
+                        text = "Alps",
+                        selection = androidx.compose.ui.text.TextRange(4)
+                    )
+                )
+            }
+            val searchFieldFocus = remember { FocusRequester() }
+            val executeButtonFocus = remember { FocusRequester() }
+            val quickSearchFocus = remember { FocusRequester() }
+            val suggestionsFocus = remember { FocusRequester() }
+            val gridFocus = remember { FocusRequester() }
+
+            MaterialTheme {
+                CompositionLocalProvider(LocalIsAndroidTv provides true) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        UnifiedGlobalTopAppBar(
+                            viewModel = vm,
+                            activeTab = ActiveTab.GALLERY,
+                            isSelectMode = false,
+                            selectedMediaForShare = emptySet(),
+                            currentVisibleMediaList = listOf(sampleGeotaggedMedia),
+                            mapMediaList = listOf(sampleGeotaggedMedia),
+                            isTv = true,
+                            isTopBarSearchExpanded = true,
+                            isSearchActive = true,
+                            searchQuery = searchQuery,
+                            textFieldValue = tfv,
+                            onTextFieldValueChange = { tfv = it },
+                            showSearchSuggestions = showSuggestions,
+                            isAlbumsSearchActive = false,
+                            albumsFilterQuery = "",
+                            isPersonsSearchActive = false,
+                            personsFilterQuery = "",
+                            galleryState = GalleryUiState.Success(sampleDirectory),
+                            albumsState = AlbumsUiState.Loading,
+                            personsState = com.example.ui.PersonsUiState.Loading,
+                            albumContentState = null,
+                            personContentState = null,
+                            rediscoverState = com.example.ui.RediscoverUiState.Loading,
+                            pathHistory = listOf(""),
+                            defaultRootPath = "",
+                            galleryViewMode = com.example.ui.GalleryViewMode.FOLDER,
+                            isFlattened = false,
+                            hideProtectedItems = false,
+                            selectedAlbum = null,
+                            selectedPerson = null,
+                            canManageAlbums = false,
+                            isSharingAvailable = false,
+                            isCreatingShare = false,
+                            shareDialogTarget = null,
+                            searchFieldFocusRequester = searchFieldFocus,
+                            searchSuggestionsFocusRequester = suggestionsFocus,
+                            galleryGridFirstItemFocusRequester = gridFocus,
+                            albumsGridFirstItemFocusRequester = remember { FocusRequester() },
+                            personsGridFirstItemFocusRequester = remember { FocusRequester() },
+                            searchExecuteButtonFocusRequester = executeButtonFocus,
+                            searchQuickActionFocusRequester = quickSearchFocus,
+                            onSearchExecuted = { executedCount++ },
+                            onOpenQueryBuilder = {},
+                            onOpenMap = {},
+                            onOpenAbout = {},
+                            onOpenSaveAlbum = {},
+                            onOpenDeleteAlbum = {},
+                            onOpenShareDialog = {}
+                        )
+                        if (showSuggestions) {
+                            SearchSuggestionsOverlay(
+                                searchQuery = searchQuery,
+                                searchSuggestions = suggestions,
+                                localSearchHistory = listOf("Winter 2024"),
+                                firstItemFocusRequester = suggestionsFocus,
+                                searchFieldFocusRequester = searchFieldFocus,
+                                executeSearchFocusRequester = quickSearchFocus,
+                                onSuggestionClick = { clicked ->
+                                    vm.setSearchQueryFromSuggestion(clicked)
+                                    tfv = androidx.compose.ui.text.input.TextFieldValue(
+                                        text = vm.searchQuery.value,
+                                        selection = androidx.compose.ui.text.TextRange(vm.searchQuery.value.length)
+                                    )
+                                    quickSearchFocus.requestFocus()
+                                },
+                                onHistoryClick = { query ->
+                                    vm.updateSearchQueryText(query)
+                                    vm.executeSearch()
+                                    executedCount++
+                                },
+                                onExecuteSearch = {
+                                    vm.executeSearch()
+                                    executedCount++
+                                },
+                                onRemoveToken = {}
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        composeTestRule.mainClock.advanceTimeBy(150L)
+        composeTestRule.waitForIdle()
+
+        // 1. Focus starts on search field -> D-pad Right reaches topbar Execute Search button
+        composeTestRule.onNodeWithTag("topbar_search_field").requestFocus()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("topbar_search_field").performKeyInput { pressKey(Key.DirectionRight) }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("topbar_execute_search_button").assertIsDisplayed().assertIsFocused()
+
+        // 2. D-pad Left returns to search field, then D-pad Down reaches suggestions Search button (does NOT skip it!)
+        composeTestRule.onNodeWithTag("topbar_execute_search_button").performKeyInput { pressKey(Key.DirectionLeft) }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("topbar_search_field").assertIsFocused()
+
+        composeTestRule.onNodeWithTag("topbar_search_field").performKeyInput { pressKey(Key.DirectionDown) }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("suggestions_execute_search_button").assertIsDisplayed().assertIsFocused()
+
+        // 3. D-pad Down from suggestions Search button reaches the first suggestion item
+        composeTestRule.onNodeWithTag("suggestions_execute_search_button").performKeyInput { pressKey(Key.DirectionDown) }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("search_suggestion_item_0").assertIsDisplayed().assertIsFocused()
+
+        // 4. D-pad Up from the first suggestion returns cleanly to the suggestions Search button
+        composeTestRule.onNodeWithTag("search_suggestion_item_0").performKeyInput { pressKey(Key.DirectionUp) }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("suggestions_execute_search_button").assertIsFocused()
+
+        // 5. Clicking a suggestion updates query and focuses the Search button so OK executes immediately
+        composeTestRule.onNodeWithTag("search_suggestion_item_0").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("place:Alps ", vm.searchQuery.value)
+        composeTestRule.onNodeWithTag("suggestions_execute_search_button").assertIsFocused().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, executedCount)
+        assertFalse(vm.showSearchSuggestions.value)
+    }
+
+    @Test
+    fun `Android TV 3-dot overflow menu provides Refresh option on content tabs and omits it on Settings or Mobile`() {
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        val searchFocus = FocusRequester()
+        val sampleDirectory = ApiDirectory(
+            id = 1,
+            name = "Root",
+            path = "",
+            directories = emptyList(),
+            media = listOf(sampleGeotaggedMedia)
+        )
+        val activeTabState = mutableStateOf(ActiveTab.GALLERY)
+        val isTvState = mutableStateOf(true)
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(LocalIsAndroidTv provides isTvState.value) {
+                    UnifiedGlobalTopAppBar(
+                        viewModel = vm,
+                        activeTab = activeTabState.value,
+                        isSelectMode = false,
+                        selectedMediaForShare = emptySet(),
+                        currentVisibleMediaList = listOf(sampleGeotaggedMedia),
+                        mapMediaList = listOf(sampleGeotaggedMedia),
+                        isTv = isTvState.value,
+                        isTopBarSearchExpanded = false,
+                        isSearchActive = false,
+                        searchQuery = "",
+                        textFieldValue = androidx.compose.ui.text.input.TextFieldValue(""),
+                        onTextFieldValueChange = {},
+                        showSearchSuggestions = false,
+                        isAlbumsSearchActive = false,
+                        albumsFilterQuery = "",
+                        isPersonsSearchActive = false,
+                        personsFilterQuery = "",
+                        galleryState = GalleryUiState.Success(sampleDirectory),
+                        albumsState = AlbumsUiState.Success(emptyList()),
+                        personsState = com.example.ui.PersonsUiState.Success(emptyList()),
+                        albumContentState = null,
+                        personContentState = null,
+                        rediscoverState = com.example.ui.RediscoverUiState.Loading,
+                        pathHistory = listOf(""),
+                        defaultRootPath = "",
+                        galleryViewMode = com.example.ui.GalleryViewMode.FOLDER,
+                        isFlattened = false,
+                        hideProtectedItems = false,
+                        selectedAlbum = null,
+                        selectedPerson = null,
+                        canManageAlbums = false,
+                        isSharingAvailable = false,
+                        isCreatingShare = false,
+                        shareDialogTarget = null,
+                        searchFieldFocusRequester = searchFocus,
+                        searchSuggestionsFocusRequester = searchFocus,
+                        galleryGridFirstItemFocusRequester = searchFocus,
+                        albumsGridFirstItemFocusRequester = searchFocus,
+                        personsGridFirstItemFocusRequester = searchFocus,
+                        onOpenQueryBuilder = {},
+                        onOpenMap = {},
+                        onOpenAbout = {},
+                        onOpenSaveAlbum = {},
+                        onOpenDeleteAlbum = {},
+                        onOpenShareDialog = {}
+                    )
+                }
+            }
+        }
+
+        // Gallery, Albums, Persons, and Rediscover all show Refresh on TV
+        listOf(ActiveTab.GALLERY, ActiveTab.ALBUMS, ActiveTab.PERSONS, ActiveTab.REDISCOVER).forEach { tab ->
+            activeTabState.value = tab
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("more_options_button").performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("menu_refresh").assertIsDisplayed()
+            // Close menu before switching tab
+            composeTestRule.onNodeWithTag("menu_refresh").performClick()
+            composeTestRule.waitForIdle()
+        }
+
+        // Settings tab hides 3-dot overflow menu (and Refresh) on TV
+        activeTabState.value = ActiveTab.SETTINGS
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("more_options_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("menu_refresh").assertDoesNotExist()
+
+        // Mobile (non-TV) uses pull-to-refresh and does not show Refresh in overflow menu
+        isTvState.value = false
+        activeTabState.value = ActiveTab.GALLERY
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("more_options_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("menu_refresh").assertDoesNotExist()
+    }
+
+    @Test
+    @OptIn(ExperimentalTestApi::class)
+    @Config(qualifiers = "w960dp-h540dp-land")
+    fun `Android TV NavigationRail exposes clean cohesive section selection and D-pad focus across all 5 tabs`() {
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        vm.setActiveTab(ActiveTab.GALLERY)
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(LocalIsAndroidTv provides true) {
+                    GalleryScreen(viewModel = vm)
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("adaptive_navigation_rail").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("nav_tab_gallery").assertIsDisplayed().assertIsSelected()
+        composeTestRule.onNodeWithTag("nav_tab_persons").assertIsDisplayed().assertIsNotSelected()
+        composeTestRule.onNodeWithTag("nav_tab_settings").assertIsDisplayed().assertIsNotSelected()
+
+        // Focus Persons via D-pad without changing selection until clicked/confirmed
+        composeTestRule.onNodeWithTag("nav_tab_persons").requestFocus()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("nav_tab_persons").assertIsFocused().assertIsNotSelected()
+        composeTestRule.onNodeWithTag("nav_tab_gallery").assertIsSelected()
+
+        // Clicking switches active selection cleanly to Persons
+        composeTestRule.onNodeWithTag("nav_tab_persons").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(ActiveTab.PERSONS, vm.activeTab.value)
+        composeTestRule.onNodeWithTag("nav_tab_persons").assertIsSelected()
+        composeTestRule.onNodeWithTag("nav_tab_gallery").assertIsNotSelected()
     }
 }

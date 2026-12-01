@@ -1152,8 +1152,23 @@ fun SettingsTabContent(
                                 viewModel.prefs.localServerUrl = it
                                 viewModel.invalidateActiveServerUrl()
                             },
-                            label = { Text(stringResource(R.string.local_server_label)) },
-                            placeholder = { Text(stringResource(R.string.local_server_placeholder)) },
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.local_server_label),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            placeholder = {
+                                Text(
+                                    text = stringResource(R.string.local_server_placeholder),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            supportingText = {
+                                Text(text = stringResource(R.string.local_server_hint))
+                            },
                             shape = RoundedCornerShape(12.dp),
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Uri,
@@ -1161,7 +1176,6 @@ fun SettingsTabContent(
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .tvFocus(shape = RoundedCornerShape(12.dp))
                                 .testTag("settings_local_server_input"),
                             singleLine = true
                         )
@@ -1213,19 +1227,29 @@ fun SettingsTabContent(
                                 defaultRootPath = it
                                 viewModel.setDefaultRootPath(it)
                             },
-                            label = { Text(stringResource(R.string.default_root_path_label)) },
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.default_root_path_label),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            placeholder = {
+                                Text(
+                                    text = stringResource(R.string.default_root_path_placeholder),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            supportingText = {
+                                Text(text = stringResource(R.string.leave_empty_root_hint))
+                            },
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .tvFocus(shape = RoundedCornerShape(12.dp))
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = stringResource(R.string.leave_empty_root_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                .testTag("settings_default_root_path_input")
                         )
                     }
                 }
@@ -1255,43 +1279,85 @@ fun SettingsTabContent(
                                 thumbnailSuffix = it
                                 viewModel.prefs.thumbnailPathSuffix = it
                             },
-                            label = { Text(stringResource(R.string.thumb_suffix_label)) },
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.thumb_suffix_label),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            placeholder = {
+                                Text(
+                                    text = stringResource(R.string.thumb_suffix_placeholder),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .tvFocus(shape = RoundedCornerShape(12.dp))
+                                .testTag("settings_thumb_suffix_input")
                         )
-                        Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(12.dp))
                         OutlinedTextField(
                             value = preloadSuffix,
                             onValueChange = {
                                 preloadSuffix = it
                                 viewModel.prefs.preloadPathSuffix = it
                             },
-                            label = { Text(stringResource(R.string.preload_suffix_label)) },
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.preload_suffix_label),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            placeholder = {
+                                Text(
+                                    text = stringResource(R.string.preload_suffix_placeholder),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            supportingText = {
+                                Text(text = stringResource(R.string.preload_suffix_hint))
+                            },
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .tvFocus(shape = RoundedCornerShape(12.dp))
+                                .testTag("settings_preload_suffix_input")
                         )
-                        Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(12.dp))
                         OutlinedTextField(
                             value = videoSuffix,
                             onValueChange = {
                                 videoSuffix = it
                                 viewModel.prefs.videoPathSuffix = it
                             },
-                            label = { Text(stringResource(R.string.video_suffix_label)) },
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.video_suffix_label),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            placeholder = {
+                                Text(
+                                    text = stringResource(R.string.video_suffix_placeholder),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .tvFocus(shape = RoundedCornerShape(12.dp))
+                                .testTag("settings_video_suffix_input")
                         )
                     }
                 }

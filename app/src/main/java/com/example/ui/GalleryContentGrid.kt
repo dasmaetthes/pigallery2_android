@@ -14,11 +14,13 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -31,7 +33,7 @@ import com.example.util.BiometricHelper
 import com.example.util.rememberTvCapabilities
 import kotlinx.coroutines.delay
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
 fun GalleryContentGrid(
     subfolders: List<ApiSubFolder>,
@@ -51,7 +53,7 @@ fun GalleryContentGrid(
     val itemsPerRowPortrait by viewModel.itemsPerRowPortrait.collectAsState()
     val itemsPerRowLandscape by viewModel.itemsPerRowLandscape.collectAsState()
     val isLandscape = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-    val itemsPerRow = if (isLandscape) itemsPerRowLandscape else itemsPerRowPortrait
+    val preferredItemsPerRow = if (isLandscape) itemsPerRowLandscape else itemsPerRowPortrait
     val cornerRadius by viewModel.cornerRadius.collectAsState()
     val showCount by viewModel.showDirectoryItemCount.collectAsState()
     val aspectRatio by viewModel.aspectRatio.collectAsState()
@@ -120,6 +122,7 @@ fun GalleryContentGrid(
     val tvCapabilities = rememberTvCapabilities()
     val isTv = tvCapabilities.isTvMode
     val effectiveIsSelectMode = tvCapabilities.isSelectModeActive(isSelectMode)
+    val tvFocusRegistry = rememberTvGridFocusRegistry(firstItemFocusRequester)
 
     var hasAutoFocused by remember(state) { mutableStateOf(false) }
     val hasGridContent = subfolders.isNotEmpty() || mediaList.isNotEmpty()
@@ -133,23 +136,66 @@ fun GalleryContentGrid(
         }
     }
 
-    val gridPadding = if (isTv) 20.dp else 16.dp
-    val effectiveSpacing = if (isTv) spacingDp.coerceAtLeast(10.dp) else spacingDp
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val tvMetrics = remember(isTv, maxWidth, itemsPerRowLandscape, spacingDp) {
+            if (isTv) {
+                calculateTvGalleryLayoutMetrics(
+                    availableWidth = maxWidth,
+                    preferredColumns = itemsPerRowLandscape,
+                    baseSpacingDp = spacingDp
+                )
+            } else {
+                null
+            }
+        }
+        val effectiveColumns = tvMetrics?.columns ?: preferredItemsPerRow
+        val effectiveContentPadding = tvMetrics?.contentPadding ?: PaddingValues(16.dp)
+        val effectiveSpacing = tvMetrics?.itemSpacing ?: spacingDp
 
-    Box(modifier = Modifier.fillMaxSize()) {
+        val tvFocusModel = remember(isTv, effectiveColumns, subfolders, isDateSort, groupedMedia, mediaList) {
+            if (isTv) {
+                buildTvGridFocusModel(
+                    columns = effectiveColumns,
+                    subfolders = subfolders,
+                    isDateSort = isDateSort,
+                    groupedMedia = groupedMedia,
+                    mediaList = mediaList
+                )
+            } else {
+                TvGridFocusModel(rows = emptyList(), positions = emptyMap())
+            }
+        }
+
+        val gridModifier = Modifier
+            .fillMaxSize()
+            .then(
+                if (isTv) {
+                    Modifier
+                        .focusProperties {
+                            enter = {
+                                tvFocusRegistry.bestRestoreRequester(tvFocusModel.firstItemKey)
+                                    ?: FocusRequester.Default
+                            }
+                        }
+                        .focusGroup()
+                        .testTag("tv_gallery_grid")
+                } else {
+                    Modifier.focusGroup()
+                }
+            )
+
         LazyVerticalGrid(
             state = state,
-            columns = GridCells.Fixed(itemsPerRow),
-            contentPadding = PaddingValues(gridPadding),
+            columns = GridCells.Fixed(effectiveColumns),
+            contentPadding = effectiveContentPadding,
             verticalArrangement = Arrangement.spacedBy(effectiveSpacing),
             horizontalArrangement = Arrangement.spacedBy(effectiveSpacing),
-            modifier = Modifier
-                .fillMaxSize()
-                .focusGroup()
+            modifier = gridModifier
         ) {
             // Render Subfolders using unified CollectionCard
-            items(count = subfolders.size, key = { index -> "folder_${subfolders[index].path}_$index" }) { index ->
+            items(count = subfolders.size, key = { index -> galleryFolderGridKey(subfolders[index], index) }) { index ->
                 val folder = subfolders[index]
+                val itemKey = galleryFolderGridKey(folder, index)
                 val coverUrl = remember(folder.path, folder.cache?.cover) {
                     viewModel.getFolderCoverUrl(folder)
                 }
@@ -185,7 +231,15 @@ fun GalleryContentGrid(
                     }
                 }
 
-                val focusModifier = if (index == 0) Modifier.focusRequester(firstItemFocusRequester) else Modifier
+                val itemFocusModifier = Modifier
+                    .tvGridItemFocusProperties(
+                        itemKey = itemKey,
+                        isFirstOverallItem = index == 0,
+                        isTv = isTv,
+                        focusModel = tvFocusModel,
+                        registry = tvFocusRegistry
+                    )
+                    .testTag("gallery_folder_card_$index")
 
                 CollectionCard(
                     name = folder.name,
@@ -197,7 +251,7 @@ fun GalleryContentGrid(
                     cornerRadius = cornerRadiusDp,
                     aspectRatio = aspectRatio,
                     onClick = handleFolderCardClick,
-                    modifier = focusModifier,
+                    modifier = itemFocusModifier,
                     isInteractionEnabled = !effectiveIsSelectMode,
                     isDimmed = effectiveIsSelectMode,
                     isBlurredLocked = shouldShowLockAndBlur
@@ -207,21 +261,37 @@ fun GalleryContentGrid(
             // Render Media grid using unified MediaGridCard
             val hasSubfolders = subfolders.isNotEmpty()
             if (isDateSort) {
-                groupedMedia.forEach { (monthYear, mediaItems) ->
+                groupedMedia.entries.forEachIndexed { groupIdx, (monthYear, mediaItems) ->
                     item(key = "header_$monthYear", span = { GridItemSpan(maxLineSpan) }) {
                         Text(
                             text = monthYear,
-                            style = MaterialTheme.typography.titleMedium,
+                            style = if (isTv) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onBackground,
                             modifier = Modifier
-                                .padding(start = 4.dp, top = 20.dp, bottom = 6.dp, end = 4.dp)
+                                .padding(
+                                    start = 4.dp,
+                                    top = if (isTv) 22.dp else 20.dp,
+                                    bottom = if (isTv) 8.dp else 6.dp,
+                                    end = 4.dp
+                                )
                                 .fillMaxWidth()
                         )
                     }
-                    items(count = mediaItems.size, key = { index -> "media_${mediaItems[index].id ?: "none"}_${mediaItems[index].parentPath ?: ""}_${mediaItems[index].name}_$index" }) { index ->
+                    items(count = mediaItems.size, key = { index -> galleryMediaGridKey(mediaItems[index], index, sectionKey = monthYear) }) { index ->
                         val media = mediaItems[index]
-                        val isFirstOverallMedia = !hasSubfolders && monthYear == groupedMedia.keys.firstOrNull() && index == 0
+                        val itemKey = galleryMediaGridKey(media, index, sectionKey = monthYear)
+                        val isFirstOverallMedia = !hasSubfolders && groupIdx == 0 && index == 0
+                        val itemFocusModifier = Modifier
+                            .tvGridItemFocusProperties(
+                                itemKey = itemKey,
+                                isFirstOverallItem = isFirstOverallMedia,
+                                isTv = isTv,
+                                focusModel = tvFocusModel,
+                                registry = tvFocusRegistry
+                            )
+                            .testTag("gallery_media_card_${media.id ?: "${groupIdx}_$index"}")
+
                         MediaGridCard(
                             media = media,
                             aspectRatio = aspectRatio,
@@ -232,15 +302,27 @@ fun GalleryContentGrid(
                             viewModel = viewModel,
                             onMediaClick = onMediaClick,
                             onToggleSelect = { if (tvCapabilities.allowMultiSelect) viewModel.toggleSelectMedia(media) },
-                            isFirstOverallMedia = isFirstOverallMedia,
-                            firstItemFocusRequester = firstItemFocusRequester
+                            modifier = itemFocusModifier,
+                            isFirstOverallMedia = false,
+                            firstItemFocusRequester = null
                         )
                     }
                 }
             } else {
-                items(count = mediaList.size, key = { index -> "media_${mediaList[index].id ?: "none"}_${mediaList[index].parentPath ?: ""}_${mediaList[index].name}_$index" }) { index ->
+                items(count = mediaList.size, key = { index -> galleryMediaGridKey(mediaList[index], index) }) { index ->
                     val media = mediaList[index]
+                    val itemKey = galleryMediaGridKey(media, index)
                     val isFirstOverallMedia = !hasSubfolders && index == 0
+                    val itemFocusModifier = Modifier
+                        .tvGridItemFocusProperties(
+                            itemKey = itemKey,
+                            isFirstOverallItem = isFirstOverallMedia,
+                            isTv = isTv,
+                            focusModel = tvFocusModel,
+                            registry = tvFocusRegistry
+                        )
+                        .testTag("gallery_media_card_${media.id ?: index}")
+
                     MediaGridCard(
                         media = media,
                         aspectRatio = aspectRatio,
@@ -251,8 +333,9 @@ fun GalleryContentGrid(
                         viewModel = viewModel,
                         onMediaClick = onMediaClick,
                         onToggleSelect = { if (tvCapabilities.allowMultiSelect) viewModel.toggleSelectMedia(media) },
-                        isFirstOverallMedia = isFirstOverallMedia,
-                        firstItemFocusRequester = firstItemFocusRequester
+                        modifier = itemFocusModifier,
+                        isFirstOverallMedia = false,
+                        firstItemFocusRequester = null
                     )
                 }
             }

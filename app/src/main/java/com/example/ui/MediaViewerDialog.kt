@@ -1003,7 +1003,7 @@ fun MediaViewerDialog(
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = 380.dp)
+                                .heightIn(max = 460.dp)
                                 .windowInsetsPadding(WindowInsets.safeDrawing)
                                 .padding(16.dp)
                                 .testTag("metadata_bottom_sheet"),
@@ -1726,15 +1726,13 @@ fun MetadataContent(
                     style = if (isSidePanel) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
-                if (isSidePanel) {
-                    Text(
-                        text = media.name,
-                        color = Color.White.copy(alpha = 0.65f),
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                Text(
+                    text = media.name,
+                    color = Color.White.copy(alpha = 0.65f),
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
             IconButton(
                 onClick = onClose,
@@ -1783,29 +1781,12 @@ fun MetadataContent(
                 .weight(1f, fill = isSidePanel)
                 .fillMaxWidth()
                 .verticalScroll(scrollState),
-            verticalArrangement = Arrangement.spacedBy(if (isSidePanel) 14.dp else 10.dp)
+            verticalArrangement = Arrangement.spacedBy(if (isSidePanel) 14.dp else 12.dp)
         ) {
-            if (isSidePanel) {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    MetadataQuickChip(label = mediaTypeLabel)
-                    if (size != null && size.width != null && size.height != null) {
-                        MetadataQuickChip(label = "${size.width} × ${size.height}")
-                    }
-                    currentFileSize?.let { bytes ->
-                        if (bytes > 0) {
-                            MetadataQuickChip(label = formatFileSize(bytes, unknownLabel))
-                        }
-                    }
-                }
-            }
-
             MetadataSectionContainer(
-                title = if (isSidePanel) stringResource(R.string.meta_section_file) else null,
+                title = stringResource(R.string.meta_section_file),
                 isSidePanel = isSidePanel,
+                isTv = isTv,
                 sectionTag = "metadata_section_file",
                 sectionFocusRequester = firstSectionFocusRequester,
                 upFocusRequester = closeFocusRequester,
@@ -1841,8 +1822,9 @@ fun MetadataContent(
             if (hasCameraDetails) {
                 val cameraDetails = camera!!
                 MetadataSectionContainer(
-                    title = if (isSidePanel) stringResource(R.string.meta_section_camera) else null,
+                    title = stringResource(R.string.meta_section_camera),
                     isSidePanel = isSidePanel,
+                    isTv = isTv,
                     sectionTag = "metadata_section_camera",
                     isLastSection = isLastCameraSection,
                     scrollState = scrollState,
@@ -1871,8 +1853,9 @@ fun MetadataContent(
 
             if (gps != null) {
                 MetadataSectionContainer(
-                    title = if (isSidePanel) stringResource(R.string.meta_section_location) else null,
+                    title = stringResource(R.string.meta_section_location),
                     isSidePanel = isSidePanel,
+                    isTv = isTv,
                     sectionTag = "metadata_section_location",
                     isLastSection = isLastLocationSection,
                     scrollState = scrollState,
@@ -1885,8 +1868,9 @@ fun MetadataContent(
 
             if (hasTagsOrPeople) {
                 MetadataSectionContainer(
-                    title = if (isSidePanel) stringResource(R.string.meta_section_tags) else null,
+                    title = stringResource(R.string.meta_section_tags),
                     isSidePanel = isSidePanel,
+                    isTv = isTv,
                     sectionTag = "metadata_section_tags",
                     isLastSection = true,
                     scrollState = scrollState,
@@ -1904,28 +1888,12 @@ fun MetadataContent(
     }
 }
 
-@Composable
-private fun MetadataQuickChip(label: String) {
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = Color.White.copy(alpha = 0.09f),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
-    ) {
-        Text(
-            text = label,
-            color = Color.White.copy(alpha = 0.92f),
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-        )
-    }
-}
-
 @OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
 private fun MetadataSectionContainer(
     title: String?,
     isSidePanel: Boolean,
+    isTv: Boolean,
     sectionTag: String,
     sectionFocusRequester: FocusRequester? = null,
     upFocusRequester: FocusRequester? = null,
@@ -1934,17 +1902,63 @@ private fun MetadataSectionContainer(
     onNavigateBackToMedia: () -> Unit = {},
     content: @Composable ColumnScope.() -> Unit
 ) {
-    if (!isSidePanel) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp), content = content)
-        return
-    }
+    val enableTvSectionFocus = isSidePanel && isTv
     var isFocused by remember { mutableStateOf(false) }
     val bringIntoViewRequester = remember { BringIntoViewRequester() }
     val coroutineScope = rememberCoroutineScope()
 
+    val focusModifiers = if (enableTvSectionFocus) {
+        Modifier
+            .then(if (sectionFocusRequester != null) Modifier.focusRequester(sectionFocusRequester) else Modifier)
+            .focusProperties {
+                right = FocusRequester.Cancel
+                if (upFocusRequester != null) {
+                    up = upFocusRequester
+                }
+            }
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown) {
+                    when (event.key) {
+                        Key.DirectionLeft -> {
+                            onNavigateBackToMedia()
+                            true
+                        }
+                        Key.DirectionDown -> {
+                            if (isLastSection) {
+                                if (scrollState != null && scrollState.value < scrollState.maxValue) {
+                                    coroutineScope.launch {
+                                        scrollState.animateScrollTo((scrollState.value + 160).coerceAtMost(scrollState.maxValue))
+                                    }
+                                }
+                                // Keep focus on last section rather than jumping to a dead spot
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        else -> false
+                    }
+                } else {
+                    false
+                }
+            }
+            .tvFocus(shape = RoundedCornerShape(14.dp))
+            .onFocusChanged { focusState ->
+                isFocused = focusState.isFocused
+                if (focusState.isFocused) {
+                    coroutineScope.launch {
+                        bringIntoViewRequester.bringIntoView()
+                    }
+                }
+            }
+            .focusable()
+    } else {
+        Modifier
+    }
+
     Column(
         verticalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.bringIntoViewRequester(bringIntoViewRequester)
+        modifier = if (enableTvSectionFocus) Modifier.bringIntoViewRequester(bringIntoViewRequester) else Modifier
     ) {
         if (!title.isNullOrBlank()) {
             Text(
@@ -1957,56 +1971,14 @@ private fun MetadataSectionContainer(
         }
         Surface(
             shape = RoundedCornerShape(14.dp),
-            color = if (isFocused) Color.White.copy(alpha = 0.13f) else Color.White.copy(alpha = 0.06f),
+            color = if (enableTvSectionFocus && isFocused) Color.White.copy(alpha = 0.13f) else Color.White.copy(alpha = 0.06f),
             border = BorderStroke(
-                width = if (isFocused) 2.dp else 1.dp,
-                color = if (isFocused) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.09f)
+                width = if (enableTvSectionFocus && isFocused) 2.dp else 1.dp,
+                color = if (enableTvSectionFocus && isFocused) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.09f)
             ),
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (sectionFocusRequester != null) Modifier.focusRequester(sectionFocusRequester) else Modifier)
-                .focusProperties {
-                    right = FocusRequester.Cancel
-                    if (upFocusRequester != null) {
-                        up = upFocusRequester
-                    }
-                }
-                .onPreviewKeyEvent { event ->
-                    if (event.type == KeyEventType.KeyDown) {
-                        when (event.key) {
-                            Key.DirectionLeft -> {
-                                onNavigateBackToMedia()
-                                true
-                            }
-                            Key.DirectionDown -> {
-                                if (isLastSection) {
-                                    if (scrollState != null && scrollState.value < scrollState.maxValue) {
-                                        coroutineScope.launch {
-                                            scrollState.animateScrollTo((scrollState.value + 160).coerceAtMost(scrollState.maxValue))
-                                        }
-                                    }
-                                    // Keep focus on last section rather than jumping to a dead spot
-                                    true
-                                } else {
-                                    false
-                                }
-                            }
-                            else -> false
-                        }
-                    } else {
-                        false
-                    }
-                }
-                .tvFocus(shape = RoundedCornerShape(14.dp))
-                .onFocusChanged { focusState ->
-                    isFocused = focusState.isFocused
-                    if (focusState.isFocused) {
-                        coroutineScope.launch {
-                            bringIntoViewRequester.bringIntoView()
-                        }
-                    }
-                }
-                .focusable()
+                .then(focusModifiers)
                 .testTag(sectionTag)
         ) {
             Column(
