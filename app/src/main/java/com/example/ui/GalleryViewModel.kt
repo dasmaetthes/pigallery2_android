@@ -167,8 +167,16 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private val _galleryState = MutableStateFlow<GalleryUiState>(GalleryUiState.Loading)
     val galleryState: StateFlow<GalleryUiState> = _galleryState.asStateFlow()
 
+    private fun readPersistedGalleryViewMode(): GalleryViewMode =
+        try { GalleryViewMode.valueOf(prefs.galleryViewMode) } catch (_: Exception) { GalleryViewMode.FOLDER }
+
+    private fun initialPathStackForMode(mode: GalleryViewMode, defaultRoot: String = prefs.defaultRootPath): List<String> =
+        if (mode == GalleryViewMode.DATE) listOf("") else buildInitialPathStack(defaultRoot)
+
     // Navigation Stack (list of relative path strings)
-    private val _pathHistory = MutableStateFlow<List<String>>(buildInitialPathStack(prefs.defaultRootPath))
+    private val _pathHistory = MutableStateFlow<List<String>>(
+        initialPathStackForMode(readPersistedGalleryViewMode(), prefs.defaultRootPath)
+    )
     val pathHistory: StateFlow<List<String>> = _pathHistory.asStateFlow()
 
     val currentPath: String
@@ -425,7 +433,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     val isSearchActive = MutableStateFlow(false)
     val searchQuery = MutableStateFlow("")
     val isFlattened = MutableStateFlow(false)
-    val galleryViewMode = MutableStateFlow(try { GalleryViewMode.valueOf(prefs.galleryViewMode) } catch (e: Exception) { GalleryViewMode.FOLDER })
+    val galleryViewMode = MutableStateFlow(readPersistedGalleryViewMode())
     val networkConnectionInfo = MutableStateFlow(NetworkConnectionInfo())
 
     private val cachedFolderDirectories = android.util.LruCache<String, ApiDirectory>(32)
@@ -504,7 +512,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
         galleryViewMode.value = mode
         prefs.galleryViewMode = mode.name
-        _pathHistory.value = if (mode == GalleryViewMode.DATE) listOf("") else buildInitialPathStack(prefs.defaultRootPath)
+        _pathHistory.value = initialPathStackForMode(mode)
         loadCurrentDirectory()
     }
 
@@ -1318,7 +1326,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 refreshUserPermissions(force = true)
 
                 _loginState.value = LoginUiState.Success(str(R.string.connected_successfully))
-                _pathHistory.value = buildInitialPathStack(prefs.defaultRootPath) // Reset path history
+                _pathHistory.value = initialPathStackForMode(galleryViewMode.value) // Reset path history
                 _activeTab.value = ActiveTab.GALLERY
 
                 loadCurrentDirectory()
@@ -1374,14 +1382,24 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private sealed interface DateFetchOutcome {
+        data class Success(val media: List<ApiMedia>) : DateFetchOutcome
+        data class Failure(val error: Throwable) : DateFetchOutcome
+    }
+
+    private fun isDateRootPath(path: String): Boolean =
+        com.example.data.search.DateSearchQueryHelper.parseYearFromPath(path) == null &&
+            com.example.data.search.DateSearchQueryHelper.parseMonthFromPath(path) == null
+
     private suspend fun executeDateSearchQuery(
         server: String,
         query: Map<String, Any?>
     ): ApiDirectory {
+        val activeServer = getActiveServerUrl().ifBlank { server }
         val queryJson = api.serializeQuery(query)
         return fetchSemaphore.withPermit {
             executeAuthenticated { activeCookies, activePrefix ->
-                api.search(server, queryJson, activeCookies, activePrefix)
+                api.search(activeServer, queryJson, activeCookies, activePrefix)
             }
         }
     }
@@ -1522,14 +1540,24 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         scopeKey: String,
         cleanRoot: String,
         year: Int,
-        syncedAt: Long
+        previousMonthCount: Int? = null,
+        newMonthCount: Int? = null
     ): com.example.data.database.DateBucketEntity? {
         val monthBuckets = repo.getAllDateMonthBuckets(scopeKey, year)
         if (monthBuckets.isEmpty()) return null
         val nonEmpty = monthBuckets.filter { it.mediaCount > 0 }.sortedByDescending { it.month }
-        val totalCount = nonEmpty.sumOf { it.mediaCount }
+        val monthSum = nonEmpty.sumOf { it.mediaCount }
         val newestCover = nonEmpty.firstOrNull()
         val existingYear = repo.getDateBucket(scopeKey, year, 0)
+        val (nowYear, nowMonth) = currentLocalYearMonth()
+        val expectedMonths = if (year == nowYear) nowMonth.coerceIn(1, 12) else 12
+        val totalCount = when {
+            monthBuckets.size >= expectedMonths -> monthSum
+            existingYear != null && previousMonthCount != null && newMonthCount != null ->
+                (existingYear.mediaCount - previousMonthCount + newMonthCount).coerceAtLeast(monthSum)
+            existingYear != null -> maxOf(existingYear.mediaCount, monthSum)
+            else -> monthSum
+        }
         val aggregated = com.example.data.database.DateBucketEntity(
             scopeRoot = scopeKey,
             year = year,
@@ -1541,23 +1569,20 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             lastSyncedAt = existingYear?.lastSyncedAt ?: 0L
         )
         repo.saveDateBucket(aggregated)
-        cachedYearMonthFolders.put(
-            yearCacheKey(year, cleanRoot),
-            nonEmpty.map { dateBucketToMonthSubFolder(it) }
-        )
+        if (nonEmpty.isNotEmpty() || monthBuckets.size >= expectedMonths) {
+            cachedYearMonthFolders.put(
+                yearCacheKey(year, cleanRoot),
+                nonEmpty.map { dateBucketToMonthSubFolder(it) }
+            )
+        }
         return aggregated
     }
 
-    /**
-     * Fetches media for a single (year, month) directly via PiGallery2 Search API DATE range,
-     * checks its fingerprint against the persistent Room cache, and reconciles SQLite only on changes.
-     */
-    suspend fun fetchMediaForMonth(
+    private suspend fun fetchMediaForMonthInternal(
         year: Int,
         month: Int,
-        forceRefresh: Boolean = false,
-        rethrowErrors: Boolean = false
-    ): List<ApiMedia> {
+        forceRefresh: Boolean = false
+    ): DateFetchOutcome {
         val cleanRoot = dateScopeRoot()
         val scopeKey = dateBucketScopeKey(cleanRoot)
         val key = monthCacheKey(year, month, cleanRoot)
@@ -1576,12 +1601,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     nowMonth = nowMonth
                 )
             cachedMonthMedia.get(key)?.let { ramMedia ->
-                if (isFresh || existingBucket == null) return ramMedia
+                if (isFresh || existingBucket == null) return DateFetchOutcome.Success(ramMedia)
             }
-            if (isFresh && existingBucket != null) {
-                if (existingBucket.mediaCount == 0) {
+            if (isFresh) {
+                if (existingBucket!!.mediaCount == 0) {
                     cachedMonthMedia.put(key, emptyList())
-                    return emptyList()
+                    return DateFetchOutcome.Success(emptyList())
                 }
                 val (minMs, maxMs) = com.example.data.search.DateSearchQueryHelper.paddedBounds(
                     com.example.data.search.DateSearchQueryHelper.monthUtcBounds(year, month)
@@ -1591,13 +1616,15 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 }
                 if (!dbMedia.isNullOrEmpty()) {
                     cachedMonthMedia.put(key, dbMedia)
-                    return dbMedia
+                    return DateFetchOutcome.Success(dbMedia)
                 }
             }
         }
 
         val server = prefs.serverUrl
-        if (server.isEmpty() || year <= 0 || month !in 1..12) return emptyList()
+        if (server.isEmpty() || year <= 0 || month !in 1..12) {
+            return DateFetchOutcome.Failure(IllegalStateException("Missing server URL or invalid date"))
+        }
 
         return try {
             val query = com.example.data.search.DateSearchQueryHelper.buildMonthQuery(year, month, cleanRoot)
@@ -1633,31 +1660,58 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 registerDiscoveredYears(listOf(year))
             }
             if (changed) {
-                refreshYearSummaryFromMonthBuckets(scopeKey, cleanRoot, year, syncedAt)
+                refreshYearSummaryFromMonthBuckets(
+                    scopeKey = scopeKey,
+                    cleanRoot = cleanRoot,
+                    year = year,
+                    previousMonthCount = existingBucket?.mediaCount,
+                    newMonthCount = newBucket.mediaCount
+                )
             }
-            monthMedia
+            DateFetchOutcome.Success(monthMedia)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: com.example.data.UnauthorizedSessionException) {
             throw e
         } catch (e: Exception) {
-            if (rethrowErrors) throw e
-            cachedMonthMedia.get(key) ?: emptyList()
+            DateFetchOutcome.Failure(e)
         }
     }
 
     /**
-     * Fetches media for an entire year via PiGallery2 Search API DATE range.
-     * Uses persistent fingerprinting so unchanged years skip redundant DB writes.
-     * If the server signals resultOverflow, splits into parallel month queries while reusing
-     * [skipAlreadySyncedMonth] if that month was already checked in Phase 1.
+     * Fetches media for a single (year, month) directly via PiGallery2 Search API DATE range,
+     * checks its fingerprint against the persistent Room cache, and reconciles SQLite only on changes.
      */
-    suspend fun fetchMediaForYear(
+    suspend fun fetchMediaForMonth(
+        year: Int,
+        month: Int,
+        forceRefresh: Boolean = false,
+        rethrowErrors: Boolean = false
+    ): List<ApiMedia> {
+        val cleanRoot = dateScopeRoot()
+        val key = monthCacheKey(year, month, cleanRoot)
+        return when (val outcome = fetchMediaForMonthInternal(year, month, forceRefresh)) {
+            is DateFetchOutcome.Success -> outcome.media
+            is DateFetchOutcome.Failure -> {
+                if (rethrowErrors) throw outcome.error
+                cachedMonthMedia.get(key) ?: run {
+                    val (minMs, maxMs) = com.example.data.search.DateSearchQueryHelper.paddedBounds(
+                        com.example.data.search.DateSearchQueryHelper.monthUtcBounds(year, month)
+                    )
+                    repo.getMediaInDateRange(minMs, maxMs)?.let {
+                        filterExactMonth(it, year, month, cleanRoot)
+                    }.orEmpty()
+                }
+            }
+        }
+    }
+
+    private suspend fun fetchMediaForYearInternal(
         year: Int,
         forceRefresh: Boolean = false,
-        rethrowErrors: Boolean = false,
-        skipAlreadySyncedMonth: Int? = null
-    ): List<ApiMedia> {
+        skipAlreadySyncedMonth: Int? = null,
+        forceRefreshMonths: Boolean = forceRefresh
+    ): DateFetchOutcome {
         val cleanRoot = dateScopeRoot()
         val scopeKey = dateBucketScopeKey(cleanRoot)
         val key = yearCacheKey(year, cleanRoot)
@@ -1676,12 +1730,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     nowMonth = nowMonth
                 )
             cachedYearMedia.get(key)?.let { ramYear ->
-                if (isFresh || existingBucket == null) return ramYear
+                if (isFresh || existingBucket == null) return DateFetchOutcome.Success(ramYear)
             }
-            if (isFresh && existingBucket != null) {
-                if (existingBucket.mediaCount == 0) {
+            if (isFresh) {
+                if (existingBucket!!.mediaCount == 0) {
                     cachedYearMedia.put(key, emptyList())
-                    return emptyList()
+                    return DateFetchOutcome.Success(emptyList())
                 }
                 val (minMs, maxMs) = com.example.data.search.DateSearchQueryHelper.paddedBounds(
                     com.example.data.search.DateSearchQueryHelper.yearUtcBounds(year)
@@ -1692,13 +1746,15 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 if (!dbMedia.isNullOrEmpty()) {
                     cachedYearMedia.put(key, dbMedia)
                     prewarmMonthCachesForYear(year, dbMedia, cleanRoot)
-                    return dbMedia
+                    return DateFetchOutcome.Success(dbMedia)
                 }
             }
         }
 
         val server = prefs.serverUrl
-        if (server.isEmpty() || year <= 0) return emptyList()
+        if (server.isEmpty() || year <= 0) {
+            return DateFetchOutcome.Failure(IllegalStateException("Missing server URL or invalid year"))
+        }
 
         return try {
             val query = com.example.data.search.DateSearchQueryHelper.buildYearQuery(year, cleanRoot)
@@ -1708,30 +1764,41 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             val byMonth: Map<Int, List<ApiMedia>>
 
             if (result.resultOverflow) {
-                // Prioritize newest months first; reuse already-checked current month when available
-                val monthOrder = (12 downTo 1).toList()
-                val fetchedByMonth = kotlinx.coroutines.coroutineScope {
+                // Only query valid months (never future months in the current year); prioritize newest first
+                val maxMonth = if (year == nowYear) nowMonth.coerceIn(1, 12) else 12
+                val monthOrder = (maxMonth downTo 1).toList()
+                val fetchedOutcomes = kotlinx.coroutines.coroutineScope {
                     monthOrder.map { month ->
                         async(Dispatchers.IO) {
-                            val items = if (month == skipAlreadySyncedMonth) {
-                                cachedMonthMedia.get(monthCacheKey(year, month, cleanRoot))
-                                    ?: fetchMediaForMonth(year, month, forceRefresh = true)
+                            val outcome = if (month == skipAlreadySyncedMonth) {
+                                val cached = cachedMonthMedia.get(monthCacheKey(year, month, cleanRoot))
+                                if (cached != null) {
+                                    DateFetchOutcome.Success(cached)
+                                } else {
+                                    fetchMediaForMonthInternal(year, month, forceRefresh = false)
+                                }
                             } else {
-                                fetchMediaForMonth(year, month, forceRefresh = true)
+                                fetchMediaForMonthInternal(year, month, forceRefresh = forceRefreshMonths)
                             }
-                            month to items
+                            month to outcome
                         }
-                    }.awaitAll().toMap()
+                    }.awaitAll()
+                }
+                val firstFailure = fetchedOutcomes.firstOrNull { it.second is DateFetchOutcome.Failure }?.second as? DateFetchOutcome.Failure
+                if (firstFailure != null) {
+                    // Preserve existing persisted year bucket intact rather than writing partial/corrupted counts
+                    return firstFailure
+                }
+                val fetchedByMonth = fetchedOutcomes.associate { (m, outcome) ->
+                    m to (outcome as DateFetchOutcome.Success).media
                 }
                 yearMedia = deduplicateMedia(fetchedByMonth.values.flatten())
                 byMonth = fetchedByMonth
-                // Update month folder summary cache from fetched months
-                val monthFolders = (12 downTo 1).mapNotNull { m ->
+                val monthFolders = (maxMonth downTo 1).mapNotNull { m ->
                     val visible = fetchedByMonth[m].orEmpty().filter { !isMediaProtected(it) }
                     if (visible.isNotEmpty()) buildMonthSubFolder(year, m, visible) else null
                 }
                 cachedYearMonthFolders.put(key, monthFolders)
-                // Save aggregated year bucket (individual month buckets & media already reconciled in fetchMediaForMonth)
                 repo.saveDateBucket(createDateBucketEntity(scopeKey, year, 0, yearMedia, syncedAt))
             } else {
                 yearMedia = filterExactYear(result.media.orEmpty(), year, cleanRoot)
@@ -1750,14 +1817,43 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             if (yearMedia.isNotEmpty()) {
                 registerDiscoveredYears(listOf(year))
             }
-            yearMedia
+            DateFetchOutcome.Success(yearMedia)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: com.example.data.UnauthorizedSessionException) {
             throw e
         } catch (e: Exception) {
-            if (rethrowErrors) throw e
-            cachedYearMedia.get(key) ?: emptyList()
+            DateFetchOutcome.Failure(e)
+        }
+    }
+
+    /**
+     * Fetches media for an entire year via PiGallery2 Search API DATE range.
+     * Uses persistent fingerprinting so unchanged years skip redundant DB writes.
+     * If the server signals resultOverflow, splits into parallel month queries while reusing
+     * [skipAlreadySyncedMonth] if that month was already checked in Phase 1.
+     */
+    suspend fun fetchMediaForYear(
+        year: Int,
+        forceRefresh: Boolean = false,
+        rethrowErrors: Boolean = false,
+        skipAlreadySyncedMonth: Int? = null
+    ): List<ApiMedia> {
+        val cleanRoot = dateScopeRoot()
+        val key = yearCacheKey(year, cleanRoot)
+        return when (val outcome = fetchMediaForYearInternal(year, forceRefresh, skipAlreadySyncedMonth)) {
+            is DateFetchOutcome.Success -> outcome.media
+            is DateFetchOutcome.Failure -> {
+                if (rethrowErrors) throw outcome.error
+                cachedYearMedia.get(key) ?: run {
+                    val (minMs, maxMs) = com.example.data.search.DateSearchQueryHelper.paddedBounds(
+                        com.example.data.search.DateSearchQueryHelper.yearUtcBounds(year)
+                    )
+                    repo.getMediaInDateRange(minMs, maxMs)?.let {
+                        filterExactYear(it, year, cleanRoot)
+                    }.orEmpty()
+                }
+            }
         }
     }
 
@@ -1792,7 +1888,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         if (searchQuery.value.isEmpty() &&
             galleryViewMode.value == GalleryViewMode.DATE &&
             !isFlattened.value &&
-            currentPath.isEmpty()
+            isDateRootPath(currentPath)
         ) {
             val dir = ApiDirectory(
                 id = -1,
@@ -1810,7 +1906,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
      * 1. Current Year + Current Month FIRST (instant delta check for new photos)
      * 2. Current Year SECOND (checks remaining months of current year)
      * 3. Past Years THIRD (newest to oldest, skipping fresh cached years unless forceRefresh)
-     * 4. Older-year discovery FOURTH (only when initial discovery is incomplete or stale/forced)
+     * 4. Older-year discovery FOURTH (resumes from saved cursor or runs only when incomplete/stale/forced)
      */
     private fun startDateRootSearchDiscovery(
         server: String,
@@ -1860,61 +1956,100 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     return@launch
                 }
 
-                _isDateIndexLoading.value = true
+                // Only show the indexing progress bar for first-time discovery, empty cache, or explicit refresh.
+                // Quiet delta checks on already-restored caches stay unobtrusive.
+                val hasCompletedDiscovery =
+                    rootDiscoveryBucket?.fingerprint == com.example.data.search.DateCacheSyncPlanner.ROOT_DISCOVERY_FINGERPRINT
+                if (forceRefresh || yearFoldersMap.isEmpty() || !hasCompletedDiscovery) {
+                    _isDateIndexLoading.value = true
+                }
 
                 // Execute sync steps in strict priority order:
                 // Phase 1: Current Year + Current Month -> Phase 2: Current Year -> Phase 3: Past Years -> Phase 4: Discover Older
                 for (step in plan) {
                     when (step) {
                         is com.example.data.search.DateCacheSyncPlanner.DateSyncStep.CheckCurrentMonth -> {
-                            val monthMedia = fetchMediaForMonth(
-                                year = step.year,
-                                month = step.month,
-                                forceRefresh = true
-                            )
-                            val updatedYearBucket = repo.getDateBucket(scopeKey, step.year, 0)
-                            if (updatedYearBucket != null && updatedYearBucket.mediaCount > 0) {
-                                yearFoldersMap[step.year] = dateBucketToYearSubFolder(updatedYearBucket)
-                                publishDateRootSubFolders(yearFoldersMap.values.toList(), scopeKey, requestContextKey)
-                            } else {
-                                val visibleMonth = monthMedia.filter { !isMediaProtected(it) }
-                                if (visibleMonth.isNotEmpty() && !yearFoldersMap.containsKey(step.year)) {
-                                    yearFoldersMap[step.year] = buildYearSubFolder(step.year, visibleMonth)
-                                    publishDateRootSubFolders(yearFoldersMap.values.toList(), scopeKey, requestContextKey)
+                            when (
+                                val outcome = fetchMediaForMonthInternal(
+                                    year = step.year,
+                                    month = step.month,
+                                    forceRefresh = true
+                                )
+                            ) {
+                                is DateFetchOutcome.Success -> {
+                                    val updatedYearBucket = repo.getDateBucket(scopeKey, step.year, 0)
+                                    if (updatedYearBucket != null && updatedYearBucket.mediaCount > 0) {
+                                        val nextFolder = dateBucketToYearSubFolder(updatedYearBucket)
+                                        if (yearFoldersMap[step.year] != nextFolder) {
+                                            yearFoldersMap[step.year] = nextFolder
+                                            publishDateRootSubFolders(yearFoldersMap.values.toList(), scopeKey, requestContextKey)
+                                        }
+                                    } else {
+                                        val visibleMonth = outcome.media.filter { !isMediaProtected(it) }
+                                        if (visibleMonth.isNotEmpty() && !yearFoldersMap.containsKey(step.year)) {
+                                            yearFoldersMap[step.year] = buildYearSubFolder(step.year, visibleMonth)
+                                            publishDateRootSubFolders(yearFoldersMap.values.toList(), scopeKey, requestContextKey)
+                                        }
+                                    }
+                                }
+                                is DateFetchOutcome.Failure -> {
+                                    // Keep cached years untouched on transient network/server errors
                                 }
                             }
                         }
 
                         is com.example.data.search.DateCacheSyncPlanner.DateSyncStep.CheckCurrentYear -> {
-                            val yearMedia = fetchMediaForYear(
-                                year = step.year,
-                                forceRefresh = true,
-                                skipAlreadySyncedMonth = step.alreadyCheckedMonth
-                            )
-                            val visible = yearMedia.filter { !isMediaProtected(it) }
-                            if (visible.isNotEmpty()) {
-                                yearFoldersMap[step.year] = buildYearSubFolder(step.year, visible)
-                            } else {
-                                yearFoldersMap.remove(step.year)
+                            when (
+                                val outcome = fetchMediaForYearInternal(
+                                    year = step.year,
+                                    forceRefresh = true,
+                                    skipAlreadySyncedMonth = step.alreadyCheckedMonth,
+                                    forceRefreshMonths = forceRefresh
+                                )
+                            ) {
+                                is DateFetchOutcome.Success -> {
+                                    val visible = outcome.media.filter { !isMediaProtected(it) }
+                                    val previousFolder = yearFoldersMap[step.year]
+                                    val nextFolder = if (visible.isNotEmpty()) buildYearSubFolder(step.year, visible) else null
+                                    if (nextFolder != previousFolder) {
+                                        if (nextFolder != null) {
+                                            yearFoldersMap[step.year] = nextFolder
+                                        } else {
+                                            yearFoldersMap.remove(step.year)
+                                        }
+                                        publishDateRootSubFolders(yearFoldersMap.values.toList(), scopeKey, requestContextKey)
+                                    }
+                                }
+                                is DateFetchOutcome.Failure -> {
+                                    // Keep cached current year intact on transient failure
+                                }
                             }
-                            publishDateRootSubFolders(yearFoldersMap.values.toList(), scopeKey, requestContextKey)
                         }
 
                         is com.example.data.search.DateCacheSyncPlanner.DateSyncStep.CheckPastYear -> {
-                            val yearMedia = fetchMediaForYear(
-                                year = step.year,
-                                forceRefresh = true
-                            )
-                            val visible = yearMedia.filter { !isMediaProtected(it) }
-                            val previousFolder = yearFoldersMap[step.year]
-                            val nextFolder = if (visible.isNotEmpty()) buildYearSubFolder(step.year, visible) else null
-                            if (nextFolder != previousFolder) {
-                                if (nextFolder != null) {
-                                    yearFoldersMap[step.year] = nextFolder
-                                } else {
-                                    yearFoldersMap.remove(step.year)
+                            when (
+                                val outcome = fetchMediaForYearInternal(
+                                    year = step.year,
+                                    forceRefresh = true,
+                                    forceRefreshMonths = forceRefresh
+                                )
+                            ) {
+                                is DateFetchOutcome.Success -> {
+                                    val visible = outcome.media.filter { !isMediaProtected(it) }
+                                    val previousFolder = yearFoldersMap[step.year]
+                                    val nextFolder = if (visible.isNotEmpty()) buildYearSubFolder(step.year, visible) else null
+                                    if (nextFolder != previousFolder) {
+                                        if (nextFolder != null) {
+                                            yearFoldersMap[step.year] = nextFolder
+                                        } else {
+                                            yearFoldersMap.remove(step.year)
+                                        }
+                                        publishDateRootSubFolders(yearFoldersMap.values.toList(), scopeKey, requestContextKey)
+                                    }
                                 }
-                                publishDateRootSubFolders(yearFoldersMap.values.toList(), scopeKey, requestContextKey)
+                                is DateFetchOutcome.Failure -> {
+                                    // Preserve cached past year on transient failure
+                                }
                             }
                         }
 
@@ -1933,7 +2068,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 }
 
                 lastDateRootSyncTime[scopeKey] = System.currentTimeMillis()
-                publishDateRootSubFolders(yearFoldersMap.values.toList(), scopeKey, requestContextKey)
+                if (yearFoldersMap.isNotEmpty() || _galleryState.value !is GalleryUiState.Success) {
+                    publishDateRootSubFolders(yearFoldersMap.values.toList(), scopeKey, requestContextKey)
+                }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: com.example.data.UnauthorizedSessionException) {
@@ -1967,7 +2104,17 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         while (cursorExclusive > minYear) {
             // Single probe for all photos strictly older than cursorExclusive
             val beforeQuery = com.example.data.search.DateSearchQueryHelper.buildBeforeYearQuery(cursorExclusive, cleanRoot)
-            val beforeResult = executeDateSearchQuery(server, beforeQuery)
+            val beforeResult = try {
+                executeDateSearchQuery(server, beforeQuery)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: com.example.data.UnauthorizedSessionException) {
+                throw e
+            } catch (_: Exception) {
+                // Transient error: keep all progress saved so far and resume on next session
+                return
+            }
+
             val strictlyOlder = deduplicateMedia(beforeResult.media.orEmpty())
                 .filter { com.example.data.search.DateSearchQueryHelper.matchesRootPath(it, cleanRoot) }
                 .filter { media ->
@@ -2034,26 +2181,52 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             val batchResults = kotlinx.coroutines.coroutineScope {
                 batchYears.map { year ->
                     async(Dispatchers.IO) {
-                        year to fetchMediaForYear(year, forceRefresh = forceRefresh)
+                        year to fetchMediaForYearInternal(year, forceRefresh = forceRefresh)
                     }
                 }.awaitAll()
             }
 
             var updated = false
-            for ((year, items) in batchResults) {
-                val visible = items.filter { !isMediaProtected(it) }
-                if (visible.isNotEmpty()) {
-                    yearFoldersMap[year] = buildYearSubFolder(year, visible)
-                    updated = true
-                } else if (yearFoldersMap.remove(year) != null) {
-                    updated = true
+            var allBatchSucceeded = true
+            for ((year, outcome) in batchResults) {
+                when (outcome) {
+                    is DateFetchOutcome.Success -> {
+                        val visible = outcome.media.filter { !isMediaProtected(it) }
+                        if (visible.isNotEmpty()) {
+                            yearFoldersMap[year] = buildYearSubFolder(year, visible)
+                            updated = true
+                        } else if (yearFoldersMap.remove(year) != null) {
+                            updated = true
+                        }
+                    }
+                    is DateFetchOutcome.Failure -> {
+                        allBatchSucceeded = false
+                    }
                 }
             }
             if (updated) {
                 publishDateRootSubFolders(yearFoldersMap.values.toList(), scopeKey, requestContextKey)
             }
 
+            if (!allBatchSucceeded) {
+                // Stop without advancing cursor past failed batch so next session retries cleanly
+                return
+            }
+
             cursorExclusive = batchEnd
+            // Persist incremental discovery checkpoint so app restarts resume exactly where discovery left off
+            if (cursorExclusive > minYear) {
+                repo.saveDateBucket(
+                    com.example.data.database.DateBucketEntity(
+                        scopeRoot = scopeKey,
+                        year = 0,
+                        month = 0,
+                        mediaCount = yearFoldersMap.size,
+                        fingerprint = com.example.data.search.DateCacheSyncPlanner.formatDiscoveryInProgressFingerprint(cursorExclusive),
+                        lastSyncedAt = System.currentTimeMillis()
+                    )
+                )
+            }
         }
 
         // Reached MIN_DISCOVERY_YEAR -> mark discovery complete
@@ -2545,25 +2718,35 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                             ) && (monthBucket.mediaCount == 0 || !initialMonthMedia.isNullOrEmpty())
 
                         if (!bucketFresh) {
-                            val freshMonthMedia = fetchMediaForMonth(
-                                year = parsedYear,
-                                month = parsedMonth,
-                                forceRefresh = true,
-                                rethrowErrors = initialMonthMedia == null && !alreadyShowingSameContext
-                            )
-                            if (buildGalleryContextKey() == requestContextKey) {
-                                val dir = if (isFlattened.value) {
-                                    ApiDirectory(
-                                        id = -1,
-                                        name = "${getMonthName(parsedMonth)} $parsedYear",
-                                        path = path,
-                                        directories = emptyList(),
-                                        media = filterFlattenedMedia(path, freshMonthMedia)
-                                    )
-                                } else {
-                                    buildDateViewDirectory(path, freshMonthMedia)
+                            when (
+                                val outcome = fetchMediaForMonthInternal(
+                                    year = parsedYear,
+                                    month = parsedMonth,
+                                    forceRefresh = true
+                                )
+                            ) {
+                                is DateFetchOutcome.Success -> {
+                                    if (buildGalleryContextKey() == requestContextKey) {
+                                        val dir = if (isFlattened.value) {
+                                            ApiDirectory(
+                                                id = -1,
+                                                name = "${getMonthName(parsedMonth)} $parsedYear",
+                                                path = path,
+                                                directories = emptyList(),
+                                                media = filterFlattenedMedia(path, outcome.media)
+                                            )
+                                        } else {
+                                            buildDateViewDirectory(path, outcome.media)
+                                        }
+                                        emitGallerySuccessIfChanged(sortDirectory(dir), requestContextKey)
+                                    }
                                 }
-                                emitGallerySuccessIfChanged(sortDirectory(dir), requestContextKey)
+                                is DateFetchOutcome.Failure -> {
+                                    if (initialMonthMedia == null && !alreadyShowingSameContext) {
+                                        throw outcome.error
+                                    }
+                                    // Keep displaying cached Room photos on transient offline/network errors
+                                }
                             }
                         }
                         _isRefreshing.value = false
@@ -2680,25 +2863,36 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         }
 
                         if (!yearFresh) {
-                            val freshYearMedia = fetchMediaForYear(
-                                year = parsedYear,
-                                forceRefresh = true,
-                                rethrowErrors = !hasDisplayedInitial,
-                                skipAlreadySyncedMonth = if (parsedYear == nowYear) nowMonth else null
-                            )
-                            if (buildGalleryContextKey() == requestContextKey) {
-                                val dir = if (isFlattened.value) {
-                                    ApiDirectory(
-                                        id = -1,
-                                        name = "$parsedYear",
-                                        path = path,
-                                        directories = emptyList(),
-                                        media = filterFlattenedMedia(path, freshYearMedia)
-                                    )
-                                } else {
-                                    buildDateViewDirectory(path, freshYearMedia)
+                            when (
+                                val outcome = fetchMediaForYearInternal(
+                                    year = parsedYear,
+                                    forceRefresh = true,
+                                    skipAlreadySyncedMonth = if (parsedYear == nowYear) nowMonth else null,
+                                    forceRefreshMonths = forceRefresh
+                                )
+                            ) {
+                                is DateFetchOutcome.Success -> {
+                                    if (buildGalleryContextKey() == requestContextKey) {
+                                        val dir = if (isFlattened.value) {
+                                            ApiDirectory(
+                                                id = -1,
+                                                name = "$parsedYear",
+                                                path = path,
+                                                directories = emptyList(),
+                                                media = filterFlattenedMedia(path, outcome.media)
+                                            )
+                                        } else {
+                                            buildDateViewDirectory(path, outcome.media)
+                                        }
+                                        emitGallerySuccessIfChanged(sortDirectory(dir), requestContextKey)
+                                    }
                                 }
-                                emitGallerySuccessIfChanged(sortDirectory(dir), requestContextKey)
+                                is DateFetchOutcome.Failure -> {
+                                    if (!hasDisplayedInitial) {
+                                        throw outcome.error
+                                    }
+                                    // Keep displaying cached Room month summaries on transient errors
+                                }
                             }
                         }
                         _isRefreshing.value = false
@@ -3898,7 +4092,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         cachedYearMonthFolders.evictAll()
         lastDateRootSyncTime.clear()
         _availableDateYears.value = emptyList()
-        _pathHistory.value = if (galleryViewMode.value == GalleryViewMode.DATE) listOf("") else buildInitialPathStack(value)
+        _pathHistory.value = initialPathStackForMode(galleryViewMode.value, value)
         if (_activeTab.value == ActiveTab.GALLERY) {
             loadCurrentDirectory()
         }
@@ -4402,7 +4596,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         _personsState.value = PersonsUiState.Loading
         _rediscoverState.value = RediscoverUiState.Loading
         _shareLinkState.value = ShareLinkUiState.Idle
-        _pathHistory.value = buildInitialPathStack(prefs.defaultRootPath)
+        _pathHistory.value = initialPathStackForMode(galleryViewMode.value)
         _loginState.value = LoginUiState.Idle
         _activeTab.value = ActiveTab.GALLERY
         _previousNonSettingsTab.value = ActiveTab.GALLERY

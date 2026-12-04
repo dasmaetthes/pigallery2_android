@@ -17,6 +17,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.calculatePan
@@ -45,6 +46,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.*
 import androidx.compose.ui.geometry.Offset
@@ -64,7 +66,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1022,6 +1026,11 @@ fun MediaViewerDialog(
                                 onNavigateBackToMedia = {
                                     try { focusRequester.requestFocus() } catch (_: Exception) {}
                                 },
+                                onOpenMap = if (tvCapabilities.allowMapView && onOpenMap != null) {
+                                    { onOpenMap(currentMedia) }
+                                } else {
+                                    null
+                                },
                                 onClose = { showMetadata = false }
                             )
                         }
@@ -1139,25 +1148,6 @@ fun MediaViewerDialog(
                                 }
                             }
 
-                            IconButton(
-                                onClick = {
-                                    showMetadata = !showMetadata
-                                },
-                                modifier = Modifier
-                                    .focusProperties {
-                                        up = FocusRequester.Cancel
-                                        down = focusRequester
-                                    }
-                                    .tvFocus(shape = CircleShape)
-                                    .testTag("viewer_metadata_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Info,
-                                    contentDescription = stringResource(R.string.metadata_cd),
-                                    tint = if (showMetadata) MaterialTheme.colorScheme.primary else Color.White
-                                )
-                            }
-
                             if (tvCapabilities.allowMapView && currentMedia.metadata?.gps != null && onOpenMap != null) {
                                 IconButton(
                                     onClick = {
@@ -1244,6 +1234,25 @@ fun MediaViewerDialog(
                                     expanded = showMoreMenu,
                                     onDismissRequest = { showMoreMenu = false }
                                 ) {
+                                    DropdownMenuItem(
+                                        modifier = Modifier
+                                            .tvFocus(shape = RoundedCornerShape(8.dp))
+                                            .testTag("viewer_metadata_menu_item"),
+                                        text = { Text(stringResource(R.string.metadata_info)) },
+                                        onClick = {
+                                            if (showMoreMenu) {
+                                                showMoreMenu = false
+                                                showMetadata = !showMetadata
+                                            }
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Default.Info,
+                                                contentDescription = null,
+                                                tint = if (showMetadata) MaterialTheme.colorScheme.primary else LocalContentColor.current
+                                            )
+                                        }
+                                    )
                                     DropdownMenuItem(
                                         modifier = Modifier.tvFocus(shape = RoundedCornerShape(8.dp)),
                                         text = {
@@ -1611,6 +1620,11 @@ fun MediaViewerDialog(
                                 onNavigateBackToMedia = {
                                     runCatching { focusRequester.requestFocus() }
                                 },
+                                onOpenMap = if (tvCapabilities.allowMapView && onOpenMap != null) {
+                                    { onOpenMap(currentMedia) }
+                                } else {
+                                    null
+                                },
                                 onClose = {
                                     showMetadata = false
                                     runCatching { focusRequester.requestFocus() }
@@ -1648,6 +1662,7 @@ fun MetadataContent(
     firstSectionFocusRequester: FocusRequester = remember { FocusRequester() },
     onNavigateLeftFromClose: () -> Unit = {},
     onNavigateBackToMedia: () -> Unit = {},
+    onOpenMap: (() -> Unit)? = null,
     onClose: () -> Unit
 ) {
     var currentFileSize by remember(media.id) { mutableStateOf(media.metadata?.fileSize) }
@@ -1862,7 +1877,17 @@ fun MetadataContent(
                     onNavigateBackToMedia = onNavigateBackToMedia
                 ) {
                     val gpsStr = String.format(java.util.Locale.US, "%.6f, %.6f", gps.latitude, gps.longitude)
-                    MetadataRow(icon = Icons.Outlined.LocationOn, label = stringResource(R.string.meta_gps_coordinates), value = gpsStr)
+                    val canOpenOnMap = onOpenMap != null &&
+                        gps.latitude.isFinite() && gps.longitude.isFinite() &&
+                        gps.latitude in -90.0..90.0 && gps.longitude in -180.0..180.0
+                    MetadataRow(
+                        icon = Icons.Outlined.LocationOn,
+                        label = stringResource(R.string.meta_gps_coordinates),
+                        value = gpsStr,
+                        onClick = if (canOpenOnMap) onOpenMap else null,
+                        actionContentDescription = if (canOpenOnMap) stringResource(R.string.show_on_map) else null,
+                        modifier = if (canOpenOnMap) Modifier.testTag("metadata_gps_coordinates_link") else Modifier
+                    )
                 }
             }
 
@@ -2754,15 +2779,37 @@ private fun LivePhotoVideoOverlay(
 }
 
 @Composable
-fun MetadataRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, value: String) {
+fun MetadataRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    value: String,
+    onClick: (() -> Unit)? = null,
+    actionContentDescription: String? = null,
+    modifier: Modifier = Modifier
+) {
+    val isClickable = onClick != null
+    val rowModifier = modifier
+        .fillMaxWidth()
+        .then(
+            if (isClickable) {
+                Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(role = Role.Button, onClick = onClick!!)
+                    .padding(horizontal = 4.dp, vertical = 6.dp)
+            } else {
+                Modifier.padding(vertical = 4.dp)
+            }
+        )
+
     Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        modifier = rowModifier,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
             imageVector = icon,
             contentDescription = label,
-            tint = Color.White.copy(alpha = 0.6f),
+            tint = if (isClickable) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.6f),
             modifier = Modifier.size(24.dp)
         )
         Spacer(modifier = Modifier.width(16.dp))
@@ -2775,9 +2822,19 @@ fun MetadataRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: St
             )
             Text(
                 text = value,
-                color = Color.White,
+                color = if (isClickable) MaterialTheme.colorScheme.primary else Color.White,
                 style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Normal
+                fontWeight = if (isClickable) FontWeight.Medium else FontWeight.Normal,
+                textDecoration = if (isClickable) TextDecoration.Underline else TextDecoration.None
+            )
+        }
+        if (isClickable) {
+            Spacer(modifier = Modifier.width(8.dp))
+            Icon(
+                imageVector = Icons.Outlined.Map,
+                contentDescription = actionContentDescription ?: stringResource(R.string.show_on_map),
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
             )
         }
     }

@@ -10,6 +10,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -58,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import com.example.R
 import com.example.findActivity
+import com.example.ui.theme.SmoothRippleIndication
 import com.example.util.BiometricHelper
 import com.example.util.LocaleHelper
 import com.example.util.rememberTvCapabilities
@@ -132,11 +135,21 @@ fun SettingsTabContent(
             containerColor = MaterialTheme.colorScheme.surface,
             contentColor = MaterialTheme.colorScheme.primary
         ) {
+            val tabRippleColor = MaterialTheme.colorScheme.primary
+            val tabIndication = remember(tabRippleColor) {
+                SmoothRippleIndication(
+                    bounded = true,
+                    color = tabRippleColor
+                )
+            }
             tabTitles.forEachIndexed { index, title ->
+                val tabInteractionSource = remember { MutableInteractionSource() }
                 Tab(
                     selected = selectedSettingsTab == index,
                     onClick = { viewModel.setSelectedSettingsTab(index) },
+                    interactionSource = tabInteractionSource,
                     modifier = Modifier
+                        .indication(tabInteractionSource, tabIndication)
                         .tvFocus(shape = RoundedCornerShape(10.dp))
                         .testTag("settings_tab_$index"),
                     icon = { Icon(imageVector = tabIcons[index], contentDescription = title) },

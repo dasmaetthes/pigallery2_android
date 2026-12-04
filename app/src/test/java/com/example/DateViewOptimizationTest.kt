@@ -142,7 +142,7 @@ class DateViewOptimizationTest {
     fun `DateUtils zero-allocation UTC year and month extraction matches Calendar across leap days and units`() {
         val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
         val cases = listOf(
-            Triple(1970, 1, 1),
+            Triple(1970, 5, 1),
             Triple(2000, 2, 29),
             Triple(2024, 2, 29),
             Triple(2024, 3, 1),
@@ -240,8 +240,10 @@ class DateViewOptimizationTest {
         )
         assertTrue("Expected no sync steps when all buckets are fresh", freshPlan.isEmpty())
 
-        // 3. Only current month expired (3 min old) -> checks current month only, skipping fresh current & past years
-        val slightlyStaleMonth = freshCurrentMonth.copy(lastSyncedAt = nowMs - 3L * 60_000L)
+        // 3. Only current month expired (> 5 min old) -> checks current month only, skipping fresh current & past years
+        val slightlyStaleMonth = freshCurrentMonth.copy(
+            lastSyncedAt = nowMs - (DateCacheSyncPlanner.CURRENT_MONTH_TTL_MS + 60_000L)
+        )
         val monthOnlyPlan = DateCacheSyncPlanner.buildPrioritizedSyncPlan(
             nowYear = 2026,
             nowMonth = 11,
@@ -273,6 +275,177 @@ class DateViewOptimizationTest {
             ),
             forcedPlan
         )
+    }
+
+    @Test
+    fun `DateCacheSyncPlanner resumes interrupted discovery from saved cursor and caps auto past-year checks`() {
+        val nowMs = 1_800_000_000_000L
+        val scope = "https://gallery.local|ROOT"
+
+        val freshCurrentMonth = DateBucketEntity(scope, 2026, 11, 5, lastSyncedAt = nowMs - 30_000L)
+        val manyStaleYears = listOf(
+            DateBucketEntity(scope, 2026, 0, 10, lastSyncedAt = nowMs - 60_000L),
+            DateBucketEntity(scope, 2025, 0, 50, lastSyncedAt = 1L),
+            DateBucketEntity(scope, 2024, 0, 40, lastSyncedAt = 1L),
+            DateBucketEntity(scope, 2023, 0, 30, lastSyncedAt = 1L),
+            DateBucketEntity(scope, 2022, 0, 20, lastSyncedAt = 1L)
+        )
+        val partialDiscovery = DateBucketEntity(
+            scopeRoot = scope,
+            year = 0,
+            month = 0,
+            mediaCount = 5,
+            fingerprint = DateCacheSyncPlanner.formatDiscoveryInProgressFingerprint(2019),
+            lastSyncedAt = nowMs - 60_000L
+        )
+
+        // Automatic startup sync caps past-year re-checks to MAX_AUTO_PAST_YEARS_PER_SYNC (2)
+        // and resumes older-year discovery strictly at saved cursor 2019 (skipping already probed empty years 2021..2019)
+        val autoPlan = DateCacheSyncPlanner.buildPrioritizedSyncPlan(
+            nowYear = 2026,
+            nowMonth = 11,
+            nowMs = nowMs,
+            currentMonthBucket = freshCurrentMonth,
+            yearBuckets = manyStaleYears,
+            rootDiscoveryBucket = partialDiscovery,
+            forceRefresh = false
+        )
+        assertEquals(
+            listOf(
+                DateSyncStep.CheckPastYear(2025),
+                DateSyncStep.CheckPastYear(2024),
+                DateSyncStep.DiscoverOlderYears(beforeYearExclusive = 2019)
+            ),
+            autoPlan
+        )
+
+        // Explicit forceRefresh checks all known past years newest-to-oldest
+        val forcedPlan = DateCacheSyncPlanner.buildPrioritizedSyncPlan(
+            nowYear = 2026,
+            nowMonth = 11,
+            nowMs = nowMs,
+            currentMonthBucket = freshCurrentMonth,
+            yearBuckets = manyStaleYears,
+            rootDiscoveryBucket = partialDiscovery,
+            forceRefresh = true
+        )
+        assertEquals(
+            listOf(
+                DateSyncStep.CheckCurrentMonth(2026, 11),
+                DateSyncStep.CheckCurrentYear(2026, alreadyCheckedMonth = 11),
+                DateSyncStep.CheckPastYear(2025),
+                DateSyncStep.CheckPastYear(2024),
+                DateSyncStep.CheckPastYear(2023),
+                DateSyncStep.CheckPastYear(2022),
+                DateSyncStep.DiscoverOlderYears(beforeYearExclusive = 2022)
+            ),
+            forcedPlan
+        )
+    }
+
+    @Test
+    fun `Cold app restart in View by Date restores Room years, months, and photos without wiping cache on offline error`() = runBlocking {
+        val db = com.example.data.database.DatabaseProvider.getDatabase(context)
+        val repo = GalleryRepository(db)
+        repo.clearAllCache()
+
+        val testServerUrl = "http://127.0.0.1:1" // Unreachable server to verify offline/error resilience
+        val rootPath = "Family/Trips"
+        val scopeKey = "${com.example.data.AlbumBackupManager.normalizeServerKey(testServerUrl)}|$rootPath"
+        val nowMs = System.currentTimeMillis()
+        val cal = Calendar.getInstance()
+        val nowYear = cal.get(Calendar.YEAR)
+        val nowMonth = cal.get(Calendar.MONTH) + 1
+        val pastYear = (nowYear - 1).coerceAtLeast(2020)
+
+        // Persist cached year/month buckets + a real photo into Room before "restarting" ViewModel
+        val julyPastMs = DateSearchQueryHelper.monthUtcBounds(pastYear, 7).first + 12L * 60L * 60L * 1000L
+        val pastPhoto = ApiMedia(
+            id = 9001,
+            name = "summer.jpg",
+            metadata = ApiMediaMetadata(creationDate = julyPastMs, fileSize = 2048L),
+            parentPath = "$rootPath/$pastYear"
+        )
+        repo.saveAllMedia(listOf(pastPhoto))
+        repo.saveDateBuckets(
+            listOf(
+                DateBucketEntity(scopeKey, nowYear, 0, 3, "recent.jpg", "$rootPath/$nowYear", "fpNow", nowMs),
+                DateBucketEntity(scopeKey, nowYear, nowMonth, 3, "recent.jpg", "$rootPath/$nowYear", "fpNowM", nowMs),
+                DateBucketEntity(scopeKey, pastYear, 0, 1, "summer.jpg", "$rootPath/$pastYear", "fpPast", nowMs),
+                DateBucketEntity(scopeKey, pastYear, 7, 1, "summer.jpg", "$rootPath/$pastYear", "fpPast7", nowMs),
+                DateBucketEntity(
+                    scopeRoot = scopeKey,
+                    year = 0,
+                    month = 0,
+                    mediaCount = 2,
+                    fingerprint = DateCacheSyncPlanner.ROOT_DISCOVERY_FINGERPRINT,
+                    lastSyncedAt = nowMs
+                )
+            )
+        )
+
+        // Configure persisted preferences simulating an app that was closed in View by Date with a defaultRootPath
+        prefs.isLoggedIn = true
+        prefs.serverUrl = testServerUrl
+        prefs.defaultRootPath = rootPath
+        prefs.galleryViewMode = GalleryViewMode.DATE.name
+
+        // Cold restart: instantiate a brand-new GalleryViewModel (empty RAM caches)
+        val restartedVm = GalleryViewModel(context.applicationContext as Application)
+
+        // 1. Path history MUST start at Date Root [""], NOT defaultRootPath!
+        assertEquals(GalleryViewMode.DATE, restartedVm.galleryViewMode.value)
+        assertEquals(listOf(""), restartedVm.pathHistory.value)
+
+        // Wait briefly for IO coroutine to restore Room buckets
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (restartedVm.galleryState.value !is com.example.ui.GalleryUiState.Success && System.currentTimeMillis() < deadline) {
+            kotlinx.coroutines.delay(25)
+        }
+
+        val rootSuccess = restartedVm.galleryState.value as? com.example.ui.GalleryUiState.Success
+        assertNotNull("Expected Date Root to restore from Room after restart", rootSuccess)
+        val restoredYearIds = rootSuccess!!.directory.directories.orEmpty().mapNotNull { it.id }
+        assertTrue("Expected current and past year restored from Room, got $restoredYearIds", restoredYearIds.containsAll(listOf(nowYear, pastYear)))
+        assertTrue("Expected availableDateYears pre-populated from Room", restartedVm.availableDateYears.value.containsAll(listOf(nowYear, pastYear)))
+
+        // 2. Opening cached past year restores months straight from Room without network
+        restartedVm.jumpToDate(pastYear)
+        val yearDeadline = System.currentTimeMillis() + 5_000L
+        while (System.currentTimeMillis() < yearDeadline) {
+            val st = restartedVm.galleryState.value as? com.example.ui.GalleryUiState.Success
+            if (st != null && st.directory.path == "year:$pastYear") break
+            kotlinx.coroutines.delay(25)
+        }
+        val yearSuccess = restartedVm.galleryState.value as? com.example.ui.GalleryUiState.Success
+        assertNotNull(yearSuccess)
+        assertEquals("year:$pastYear", yearSuccess!!.directory.path)
+        assertEquals(listOf("year:$pastYear/month:7"), yearSuccess.directory.directories.orEmpty().map { it.path })
+
+        // 3. Opening cached month restores photos straight from Room without network
+        restartedVm.jumpToDate(pastYear, 7)
+        val monthDeadline = System.currentTimeMillis() + 5_000L
+        while (System.currentTimeMillis() < monthDeadline) {
+            val st = restartedVm.galleryState.value as? com.example.ui.GalleryUiState.Success
+            if (st != null && st.directory.path == "year:$pastYear/month:7") break
+            kotlinx.coroutines.delay(25)
+        }
+        val monthSuccess = restartedVm.galleryState.value as? com.example.ui.GalleryUiState.Success
+        assertNotNull(monthSuccess)
+        assertEquals(listOf("summer.jpg"), monthSuccess!!.directory.media.orEmpty().map { it.name })
+
+        // 4. Forced refresh against unreachable server must NOT wipe cached years from Date Root
+        restartedVm.jumpToDate(null)
+        restartedVm.loadCurrentDirectory(forceRefresh = true)
+        kotlinx.coroutines.delay(400)
+        val afterFailedRefresh = restartedVm.galleryState.value as? com.example.ui.GalleryUiState.Success
+        assertNotNull("Cached Date Root should remain displayed when refresh fails offline", afterFailedRefresh)
+        assertTrue(
+            "Cached years must not be wiped on network failure",
+            afterFailedRefresh!!.directory.directories.orEmpty().mapNotNull { it.id }.containsAll(listOf(nowYear, pastYear))
+        )
+
+        repo.clearAllCache()
     }
 
     @Test

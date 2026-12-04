@@ -932,4 +932,48 @@ class UnifiedUiConsistencyTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("map_cluster_picker").assertDoesNotExist()
     }
+
+    @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+    @Test
+    fun `MyApplicationTheme disables framework sparkle ripple and provides SmoothRippleIndication across navigation and settings tabs`() {
+        var capturedRippleConfig: Any? = Any()
+        var capturedIndication: Any? = null
+        val vm = GalleryViewModel(context.applicationContext as Application)
+
+        composeTestRule.setContent {
+            MyApplicationTheme(themeColorOption = "Purple", darkTheme = true, isOledMode = false) {
+                capturedRippleConfig = androidx.compose.material3.LocalRippleConfiguration.current
+                capturedIndication = androidx.compose.foundation.LocalIndication.current
+                GalleryScreen(viewModel = vm)
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        assertEquals(null, capturedRippleConfig)
+        assertTrue(
+            "Expected SmoothRippleIndication to replace platform sparkle RippleDrawable",
+            capturedIndication is com.example.ui.theme.SmoothRippleIndication
+        )
+
+        // Switch across all main tabs cleanly with smooth highlight indication
+        composeTestRule.onNodeWithTag("nav_tab_albums").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("nav_tab_persons").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("nav_tab_rediscover").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("nav_tab_gallery").performClick()
+        composeTestRule.waitForIdle()
+
+        // Switch into Settings and cycle through all Settings tabs
+        vm.setActiveTab(com.example.ui.ActiveTab.SETTINGS)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_tab_1").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_tab_2").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_tab_0").performClick()
+        composeTestRule.waitForIdle()
+    }
 }
+

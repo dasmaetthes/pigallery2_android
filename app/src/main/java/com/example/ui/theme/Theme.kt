@@ -1,9 +1,12 @@
 package com.example.ui.theme
 
 import android.os.Build
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
@@ -11,6 +14,8 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
@@ -359,6 +364,7 @@ fun getDarkColorSchemeForOption(option: String, isOled: Boolean = false): ColorS
     return baseScheme.withSurfaceHierarchy(isDark = true, isOled = isOled)
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MyApplicationTheme(
   themeColorOption: String = "Purple",
@@ -371,11 +377,17 @@ fun MyApplicationTheme(
   } else {
       getLightColorSchemeForOption(themeColorOption)
   }
+  val smoothIndication = remember { SmoothRippleIndication() }
 
   MaterialTheme(
       colorScheme = colorScheme,
       typography = Typography,
-      shapes = AppShapes,
-      content = content
-  )
+      shapes = AppShapes
+  ) {
+      CompositionLocalProvider(
+          LocalRippleConfiguration provides null,
+          LocalIndication provides smoothIndication,
+          content = content
+      )
+  }
 }

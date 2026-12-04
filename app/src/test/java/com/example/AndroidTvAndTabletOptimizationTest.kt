@@ -415,18 +415,22 @@ class AndroidTvAndTabletOptimizationTest {
         }
 
         composeTestRule.waitForIdle()
-        // Restricted TV actions must not exist
+        // Restricted TV actions and removed topbar metadata button must not exist
         composeTestRule.onNodeWithTag("viewer_share_button").assertDoesNotExist()
         composeTestRule.onNodeWithTag("viewer_download_button").assertDoesNotExist()
         composeTestRule.onNodeWithTag("viewer_map_button").assertDoesNotExist()
-        // TV slideshow quick action & metadata button exist
+        composeTestRule.onNodeWithTag("viewer_metadata_button").assertDoesNotExist()
+        // TV slideshow quick action exists; metadata is opened from 3-dot menu
         composeTestRule.onNodeWithTag("viewer_slideshow_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("viewer_metadata_button").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("viewer_more_button").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("viewer_metadata_menu_item").assertIsDisplayed().performClick()
         composeTestRule.waitForIdle()
 
-        // Metadata panel is docked on the right side next to the image
+        // Metadata panel is docked on the right side next to the image; GPS link disabled on TV
         composeTestRule.onNodeWithTag("metadata_side_panel").assertIsDisplayed()
         composeTestRule.onNodeWithTag("metadata_bottom_sheet").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("metadata_gps_coordinates_link").assertDoesNotExist()
 
         val mediaBounds = composeTestRule.onNodeWithTag("media_viewer_media_pane").getUnclippedBoundsInRoot()
         val sideBounds = composeTestRule.onNodeWithTag("metadata_side_panel").getUnclippedBoundsInRoot()
@@ -441,6 +445,7 @@ class AndroidTvAndTabletOptimizationTest {
     fun `MediaViewerDialog on Tablet Portrait docks metadata on the right side next to image and keeps Share & Map`() {
         val vm = GalleryViewModel(context.applicationContext as Application)
         vm.selectMedia(sampleGeotaggedMedia, listOf(sampleGeotaggedMedia))
+        var openedMapMedia: ApiMedia? = null
 
         composeTestRule.setContent {
             MaterialTheme {
@@ -449,19 +454,22 @@ class AndroidTvAndTabletOptimizationTest {
                         media = sampleGeotaggedMedia,
                         viewModel = vm,
                         onDismiss = {},
-                        onOpenMap = {}
+                        onOpenMap = { openedMapMedia = it }
                     )
                 }
             }
         }
 
         composeTestRule.waitForIdle()
-        // Tablet retains share, download, and map actions
+        // Tablet retains share, download, and map actions; metadata is moved into 3-dot menu
         composeTestRule.onNodeWithTag("viewer_share_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("viewer_download_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("viewer_map_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("viewer_metadata_button").assertDoesNotExist()
 
-        composeTestRule.onNodeWithTag("viewer_metadata_button").performClick()
+        composeTestRule.onNodeWithTag("viewer_more_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("viewer_metadata_menu_item").performClick()
         composeTestRule.waitForIdle()
 
         // Even in Portrait on a Tablet (>= 600dp width), metadata docks on the right side
@@ -474,6 +482,11 @@ class AndroidTvAndTabletOptimizationTest {
             "Expected tablet side metadata panel (${sideBounds.left}) right of media (${mediaBounds.right})",
             sideBounds.left >= mediaBounds.right - 2.dp
         )
+
+        // Clicking linked GPS coordinates opens the map for the media item
+        composeTestRule.onNodeWithTag("metadata_gps_coordinates_link").performScrollTo().assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(sampleGeotaggedMedia.id, openedMapMedia?.id)
     }
 
     @Test
@@ -481,6 +494,7 @@ class AndroidTvAndTabletOptimizationTest {
     fun `MediaViewerDialog on Compact Phone Portrait uses bottom sheet with Metadata title and sectioned cards without duplicate chips`() {
         val vm = GalleryViewModel(context.applicationContext as Application)
         vm.selectMedia(sampleGeotaggedMedia, listOf(sampleGeotaggedMedia))
+        var openedMapMedia: ApiMedia? = null
 
         composeTestRule.setContent {
             MaterialTheme {
@@ -489,14 +503,17 @@ class AndroidTvAndTabletOptimizationTest {
                         media = sampleGeotaggedMedia,
                         viewModel = vm,
                         onDismiss = {},
-                        onOpenMap = {}
+                        onOpenMap = { openedMapMedia = it }
                     )
                 }
             }
         }
 
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("viewer_metadata_button").performClick()
+        composeTestRule.onNodeWithTag("viewer_metadata_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("viewer_more_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("viewer_metadata_menu_item").performClick()
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("metadata_bottom_sheet").assertIsDisplayed()
@@ -511,6 +528,11 @@ class AndroidTvAndTabletOptimizationTest {
         composeTestRule.onNodeWithTag("metadata_section_camera").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("metadata_section_location").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("metadata_section_tags").performScrollTo().assertIsDisplayed()
+
+        // Tapping GPS coordinates opens the map centered on this photo
+        composeTestRule.onNodeWithTag("metadata_gps_coordinates_link").performScrollTo().assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(sampleGeotaggedMedia.id, openedMapMedia?.id)
     }
 
     @Test
@@ -875,8 +897,10 @@ class AndroidTvAndTabletOptimizationTest {
         composeTestRule.mainClock.advanceTimeBy(150)
         composeTestRule.waitForIdle()
 
-        // Open side-panel metadata
-        composeTestRule.onNodeWithTag("viewer_metadata_button").performClick()
+        // Open side-panel metadata from 3-dot overflow menu
+        composeTestRule.onNodeWithTag("viewer_more_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("viewer_metadata_menu_item").performClick()
         composeTestRule.mainClock.advanceTimeBy(150)
         composeTestRule.waitForIdle()
 

@@ -16,18 +16,31 @@ import com.example.data.database.DateBucketEntity
 object DateCacheSyncPlanner {
 
     const val ROOT_DISCOVERY_FINGERPRINT = "DISCOVERY_COMPLETE"
+    const val ROOT_DISCOVERY_IN_PROGRESS_PREFIX = "DISCOVERY_IN_PROGRESS:"
 
-    const val CURRENT_MONTH_TTL_MS: Long = 2L * 60L * 1000L          // 2 minutes
-    const val CURRENT_YEAR_TTL_MS: Long = 15L * 60L * 1000L          // 15 minutes
-    const val PREVIOUS_YEAR_TTL_MS: Long = 6L * 60L * 60L * 1000L    // 6 hours
-    const val OLDER_YEAR_TTL_MS: Long = 24L * 60L * 60L * 1000L      // 24 hours
-    const val ROOT_DISCOVERY_TTL_MS: Long = 24L * 60L * 60L * 1000L  // 24 hours
+    const val CURRENT_MONTH_TTL_MS: Long = 5L * 60L * 1000L               // 5 minutes
+    const val CURRENT_YEAR_TTL_MS: Long = 60L * 60L * 1000L               // 60 minutes
+    const val PREVIOUS_YEAR_TTL_MS: Long = 24L * 60L * 60L * 1000L        // 24 hours
+    const val OLDER_YEAR_TTL_MS: Long = 7L * 24L * 60L * 60L * 1000L      // 7 days
+    const val ROOT_DISCOVERY_TTL_MS: Long = 7L * 24L * 60L * 60L * 1000L  // 7 days
+    const val MAX_AUTO_PAST_YEARS_PER_SYNC: Int = 2
 
     sealed interface DateSyncStep {
         data class CheckCurrentMonth(val year: Int, val month: Int) : DateSyncStep
         data class CheckCurrentYear(val year: Int, val alreadyCheckedMonth: Int) : DateSyncStep
         data class CheckPastYear(val year: Int) : DateSyncStep
         data class DiscoverOlderYears(val beforeYearExclusive: Int) : DateSyncStep
+    }
+
+    fun formatDiscoveryInProgressFingerprint(beforeYearExclusive: Int): String =
+        "$ROOT_DISCOVERY_IN_PROGRESS_PREFIX$beforeYearExclusive"
+
+    fun parseDiscoveryCursor(bucket: DateBucketEntity?): Int? {
+        val fp = bucket?.fingerprint ?: return null
+        if (!fp.startsWith(ROOT_DISCOVERY_IN_PROGRESS_PREFIX)) return null
+        return fp.removePrefix(ROOT_DISCOVERY_IN_PROGRESS_PREFIX)
+            .toIntOrNull()
+            ?.takeIf { it >= DateSearchQueryHelper.MIN_DISCOVERY_YEAR }
     }
 
     fun ttlForPeriod(year: Int, month: Int?, nowYear: Int, nowMonth: Int): Long {
@@ -84,8 +97,8 @@ object DateCacheSyncPlanner {
      * Builds the ordered list of sync steps:
      * 1. Current Year + Current Month (if stale or forced)
      * 2. Current Year (if stale or forced)
-     * 3. Known Past Years descending (if stale or forced)
-     * 4. Older-year discovery probe (if initial discovery never finished, or forced / older than 24h)
+     * 3. Known Past Years descending (if stale or forced; capped on automatic startup syncs)
+     * 4. Older-year discovery probe (resumes from saved cursor if interrupted, or probes when stale/forced)
      */
     fun buildPrioritizedSyncPlan(
         nowYear: Int,
@@ -94,7 +107,8 @@ object DateCacheSyncPlanner {
         currentMonthBucket: DateBucketEntity?,
         yearBuckets: List<DateBucketEntity>,
         rootDiscoveryBucket: DateBucketEntity?,
-        forceRefresh: Boolean
+        forceRefresh: Boolean,
+        maxAutoPastYears: Int = MAX_AUTO_PAST_YEARS_PER_SYNC
     ): List<DateSyncStep> {
         val steps = mutableListOf<DateSyncStep>()
         val yearBucketMap = yearBuckets.associateBy { it.year }
@@ -119,24 +133,35 @@ object DateCacheSyncPlanner {
             .filter { it.year in 1 until nowYear }
             .sortedByDescending { it.year }
 
+        var autoPastYearsScheduled = 0
         for (bucket in knownPastYears) {
             val isFresh = !forceRefresh &&
                 isBucketFresh(bucket.lastSyncedAt, nowMs, bucket.year, null, nowYear, nowMonth)
             if (!isFresh) {
+                if (!forceRefresh && autoPastYearsScheduled >= maxAutoPastYears) {
+                    break
+                }
                 steps.add(DateSyncStep.CheckPastYear(bucket.year))
+                autoPastYearsScheduled++
             }
         }
 
-        // 4. Older-year discovery FOURTH (first time or periodic/forced check for newly added older years)
+        // 4. Older-year discovery FOURTH (first time, resuming interrupted discovery, or periodic/forced check)
         val hasCompletedDiscovery = rootDiscoveryBucket?.fingerprint == ROOT_DISCOVERY_FINGERPRINT
+        val savedDiscoveryCursor = parseDiscoveryCursor(rootDiscoveryBucket)
         val discoveryStale = !hasCompletedDiscovery ||
             forceRefresh ||
             (nowMs - (rootDiscoveryBucket?.lastSyncedAt ?: 0L)) >= ROOT_DISCOVERY_TTL_MS
 
         if (discoveryStale) {
             val oldestCheckedYear = knownPastYears.minOfOrNull { it.year } ?: nowYear
-            if (oldestCheckedYear > DateSearchQueryHelper.MIN_DISCOVERY_YEAR) {
-                steps.add(DateSyncStep.DiscoverOlderYears(beforeYearExclusive = oldestCheckedYear))
+            val resumeCursor = if (!forceRefresh && savedDiscoveryCursor != null) {
+                minOf(savedDiscoveryCursor, oldestCheckedYear)
+            } else {
+                oldestCheckedYear
+            }
+            if (resumeCursor > DateSearchQueryHelper.MIN_DISCOVERY_YEAR) {
+                steps.add(DateSyncStep.DiscoverOlderYears(beforeYearExclusive = resumeCursor))
             }
         }
 

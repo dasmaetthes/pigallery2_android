@@ -1,5 +1,6 @@
 package com.example.data
 
+import androidx.room.withTransaction
 import com.example.data.database.AppDatabase
 import com.example.data.database.MediaEntity
 import com.example.data.database.DirectoryEntity
@@ -215,11 +216,13 @@ class GalleryRepository(private val database: AppDatabase) {
     suspend fun saveDirectory(path: String, media: List<ApiMedia>) {
         try {
             val entities = media.map { item -> mapMediaToEntity(item, parentPathOverride = path) }
-            database.mediaDao().deleteMediaByPath(path)
-            entities.chunked(500).forEach { chunk ->
-                database.mediaDao().insertMedia(chunk)
+            database.withTransaction {
+                database.mediaDao().deleteMediaByPath(path)
+                entities.chunked(500).forEach { chunk ->
+                    database.mediaDao().insertMedia(chunk)
+                }
+                database.directoryDao().insertDirectory(DirectoryEntity(path, path.substringAfterLast('/'), System.currentTimeMillis()))
             }
-            database.directoryDao().insertDirectory(DirectoryEntity(path, path.substringAfterLast('/'), System.currentTimeMillis()))
         } catch (e: Exception) {
             // Prevent fatal crash on SQLite write/disk failure
         }
@@ -291,11 +294,13 @@ class GalleryRepository(private val database: AppDatabase) {
                 .filter { it !in freshIds }
                 .distinct()
 
-            removedIds.chunked(500).forEach { chunk ->
-                database.mediaDao().deleteMediaByIds(chunk)
-            }
-            freshEntities.chunked(500).forEach { chunk ->
-                database.mediaDao().insertMedia(chunk)
+            database.withTransaction {
+                removedIds.chunked(500).forEach { chunk ->
+                    database.mediaDao().deleteMediaByIds(chunk)
+                }
+                freshEntities.chunked(500).forEach { chunk ->
+                    database.mediaDao().insertMedia(chunk)
+                }
             }
         } catch (_: Exception) {
             // Prevent fatal crash on SQLite write/disk failure
@@ -304,9 +309,11 @@ class GalleryRepository(private val database: AppDatabase) {
 
     suspend fun clearAllCache() {
         try {
-            database.mediaDao().clearAllMedia()
-            database.directoryDao().clearAllDirectories()
-            database.dateBucketDao().clearAllBuckets()
+            database.withTransaction {
+                database.mediaDao().clearAllMedia()
+                database.directoryDao().clearAllDirectories()
+                database.dateBucketDao().clearAllBuckets()
+            }
         } catch (e: Exception) {
             // Prevent fatal crash
         }
