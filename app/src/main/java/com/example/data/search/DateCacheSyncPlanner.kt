@@ -18,11 +18,13 @@ object DateCacheSyncPlanner {
     const val ROOT_DISCOVERY_FINGERPRINT = "DISCOVERY_COMPLETE"
     const val ROOT_DISCOVERY_IN_PROGRESS_PREFIX = "DISCOVERY_IN_PROGRESS:"
 
-    const val CURRENT_MONTH_TTL_MS: Long = 5L * 60L * 1000L               // 5 minutes
-    const val CURRENT_YEAR_TTL_MS: Long = 60L * 60L * 1000L               // 60 minutes
-    const val PREVIOUS_YEAR_TTL_MS: Long = 24L * 60L * 60L * 1000L        // 24 hours
-    const val OLDER_YEAR_TTL_MS: Long = 7L * 24L * 60L * 60L * 1000L      // 7 days
-    const val ROOT_DISCOVERY_TTL_MS: Long = 7L * 24L * 60L * 60L * 1000L  // 7 days
+    const val CURRENT_MONTH_TTL_MS: Long = 5L * 60L * 1000L                 // 5 minutes
+    const val RECENT_MONTH_TTL_MS: Long = 6L * 60L * 60L * 1000L            // 6 hours (previous month)
+    const val CURRENT_YEAR_TTL_MS: Long = 6L * 60L * 60L * 1000L            // 6 hours (year summary)
+    const val EARLIER_CURRENT_YEAR_MONTH_TTL_MS: Long = 7L * 24L * 60L * 60L * 1000L // 7 days
+    const val PREVIOUS_YEAR_TTL_MS: Long = 7L * 24L * 60L * 60L * 1000L     // 7 days
+    const val OLDER_YEAR_TTL_MS: Long = 30L * 24L * 60L * 60L * 1000L       // 30 days
+    const val ROOT_DISCOVERY_TTL_MS: Long = 30L * 24L * 60L * 60L * 1000L   // 30 days
     const val MAX_AUTO_PAST_YEARS_PER_SYNC: Int = 2
 
     sealed interface DateSyncStep {
@@ -46,6 +48,9 @@ object DateCacheSyncPlanner {
     fun ttlForPeriod(year: Int, month: Int?, nowYear: Int, nowMonth: Int): Long {
         return when {
             year == nowYear && month == nowMonth -> CURRENT_MONTH_TTL_MS
+            year == nowYear && month == nowMonth - 1 -> RECENT_MONTH_TTL_MS
+            nowMonth == 1 && year == nowYear - 1 && month == 12 -> RECENT_MONTH_TTL_MS
+            year == nowYear && month != null -> EARLIER_CURRENT_YEAR_MONTH_TTL_MS
             year == nowYear -> CURRENT_YEAR_TTL_MS
             year == nowYear - 1 -> PREVIOUS_YEAR_TTL_MS
             else -> OLDER_YEAR_TTL_MS
@@ -154,11 +159,14 @@ object DateCacheSyncPlanner {
             (nowMs - (rootDiscoveryBucket?.lastSyncedAt ?: 0L)) >= ROOT_DISCOVERY_TTL_MS
 
         if (discoveryStale) {
-            val oldestCheckedYear = knownPastYears.minOfOrNull { it.year } ?: nowYear
+            val oldestSyncedYear = knownPastYears
+                .filter { it.lastSyncedAt > 0L }
+                .minOfOrNull { it.year }
+                ?: nowYear
             val resumeCursor = if (!forceRefresh && savedDiscoveryCursor != null) {
-                minOf(savedDiscoveryCursor, oldestCheckedYear)
+                minOf(savedDiscoveryCursor, oldestSyncedYear)
             } else {
-                oldestCheckedYear
+                oldestSyncedYear
             }
             if (resumeCursor > DateSearchQueryHelper.MIN_DISCOVERY_YEAR) {
                 steps.add(DateSyncStep.DiscoverOlderYears(beforeYearExclusive = resumeCursor))

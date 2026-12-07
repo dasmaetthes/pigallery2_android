@@ -494,5 +494,112 @@ class DateViewOptimizationTest {
             db.close()
         }
     }
+
+    @Test
+    fun `DateCacheSyncPlanner applies tiered TTLs and ignores provisional buckets for discovery cursor`() {
+        val nowMs = 1_800_000_000_000L
+        val scope = "https://gallery.local|ROOT"
+
+        // Tiered TTL checks for 2026-06
+        assertEquals(DateCacheSyncPlanner.CURRENT_MONTH_TTL_MS, DateCacheSyncPlanner.ttlForPeriod(2026, 6, 2026, 6))
+        assertEquals(DateCacheSyncPlanner.RECENT_MONTH_TTL_MS, DateCacheSyncPlanner.ttlForPeriod(2026, 5, 2026, 6))
+        assertEquals(DateCacheSyncPlanner.EARLIER_CURRENT_YEAR_MONTH_TTL_MS, DateCacheSyncPlanner.ttlForPeriod(2026, 2, 2026, 6))
+        assertEquals(DateCacheSyncPlanner.CURRENT_YEAR_TTL_MS, DateCacheSyncPlanner.ttlForPeriod(2026, null, 2026, 6))
+        assertEquals(DateCacheSyncPlanner.PREVIOUS_YEAR_TTL_MS, DateCacheSyncPlanner.ttlForPeriod(2025, null, 2026, 6))
+        assertEquals(DateCacheSyncPlanner.OLDER_YEAR_TTL_MS, DateCacheSyncPlanner.ttlForPeriod(2024, null, 2026, 6))
+
+        // In January, December of previous year is treated as recent month (6h)
+        assertEquals(DateCacheSyncPlanner.RECENT_MONTH_TTL_MS, DateCacheSyncPlanner.ttlForPeriod(2025, 12, 2026, 1))
+        assertEquals(DateCacheSyncPlanner.PREVIOUS_YEAR_TTL_MS, DateCacheSyncPlanner.ttlForPeriod(2025, 11, 2026, 1))
+
+        // Provisional buckets (lastSyncedAt = 0L) from overflow probes must NOT advance oldestSyncedYear past undiscovered years
+        val freshCurrentMonth = DateBucketEntity(scope, 2026, 6, 5, lastSyncedAt = nowMs - 30_000L)
+        val bucketsWithProvisional = listOf(
+            DateBucketEntity(scope, 2026, 0, 12, lastSyncedAt = nowMs - 60_000L),
+            DateBucketEntity(scope, 2025, 0, 50, lastSyncedAt = nowMs - 60_000L), // synced
+            DateBucketEntity(scope, 2018, 0, 10, lastSyncedAt = 0L)              // provisional only
+        )
+        val plan = DateCacheSyncPlanner.buildPrioritizedSyncPlan(
+            nowYear = 2026,
+            nowMonth = 6,
+            nowMs = nowMs,
+            currentMonthBucket = freshCurrentMonth,
+            yearBuckets = bucketsWithProvisional,
+            rootDiscoveryBucket = DateBucketEntity(
+                scopeRoot = scope,
+                year = 0,
+                month = 0,
+                mediaCount = 3,
+                fingerprint = DateCacheSyncPlanner.formatDiscoveryInProgressFingerprint(2025),
+                lastSyncedAt = nowMs - 60_000L
+            ),
+            forceRefresh = false
+        )
+        assertEquals(
+            listOf(
+                DateSyncStep.CheckPastYear(2018),
+                DateSyncStep.DiscoverOlderYears(beforeYearExclusive = 2025)
+            ),
+            plan
+        )
+    }
+
+    @Test
+    fun `Cold restart restores Date Root synchronously on Frame 1 from persisted snapshot without Loading flash`() = runBlocking {
+        val db = com.example.data.database.DatabaseProvider.getDatabase(context)
+        val repo = GalleryRepository(db)
+        repo.clearAllCache()
+
+        val testServerUrl = "http://127.0.0.1:1"
+        val scopeKey = "${com.example.data.AlbumBackupManager.normalizeServerKey(testServerUrl)}|ROOT"
+        val nowMs = System.currentTimeMillis()
+        val cal = Calendar.getInstance()
+        val nowYear = cal.get(Calendar.YEAR)
+        val nowMonth = cal.get(Calendar.MONTH) + 1
+        val pastYear = (nowYear - 1).coerceAtLeast(2020)
+
+        // Seed fresh Room buckets
+        repo.saveDateBuckets(
+            listOf(
+                DateBucketEntity(scopeKey, nowYear, 0, 12, "now.jpg", "$nowYear", "fpNow", nowMs),
+                DateBucketEntity(scopeKey, nowYear, nowMonth, 4, "now.jpg", "$nowYear", "fpNowM", nowMs),
+                DateBucketEntity(scopeKey, pastYear, 0, 35, "past.jpg", "$pastYear", "fpPast", nowMs),
+                DateBucketEntity(
+                    scopeRoot = scopeKey,
+                    year = 0,
+                    month = 0,
+                    mediaCount = 2,
+                    fingerprint = DateCacheSyncPlanner.ROOT_DISCOVERY_FINGERPRINT,
+                    lastSyncedAt = nowMs
+                )
+            )
+        )
+
+        prefs.isLoggedIn = true
+        prefs.serverUrl = testServerUrl
+        prefs.defaultRootPath = ""
+        prefs.galleryViewMode = GalleryViewMode.DATE.name
+
+        // Session 1: populates Date Root from Room and persists lightweight Date Root snapshot
+        val firstVm = GalleryViewModel(context.applicationContext as Application)
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (firstVm.galleryState.value !is com.example.ui.GalleryUiState.Success && System.currentTimeMillis() < deadline) {
+            kotlinx.coroutines.delay(25)
+        }
+        assertNotNull("Expected Session 1 to persist Date Root snapshot", prefs.getDateRootSnapshot(scopeKey))
+
+        // Session 2 (cold restart after app kill): brand-new ViewModel MUST have Success synchronously on Frame 1!
+        val secondVm = GalleryViewModel(context.applicationContext as Application)
+        val immediateState = secondVm.galleryState.value as? com.example.ui.GalleryUiState.Success
+        assertNotNull("Expected synchronous Frame-1 Date Root restore without Loading flash", immediateState)
+        assertEquals(
+            listOf(nowYear, pastYear),
+            immediateState!!.directory.directories.orEmpty().mapNotNull { it.id }
+        )
+        assertEquals(listOf(nowYear, pastYear), secondVm.availableDateYears.value)
+        assertFalse("Expected no indexing progress bar when cached years restored", secondVm.isDateIndexLoading.value)
+
+        repo.clearAllCache()
+    }
 }
 
