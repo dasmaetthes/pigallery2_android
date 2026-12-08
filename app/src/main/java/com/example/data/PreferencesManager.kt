@@ -435,6 +435,24 @@ class PreferencesManager(context: Context) {
         }
     }
 
+    private fun dateRootSnapshotKey(scopeKey: String): String =
+        "date_root_snapshot_${scopeKey.hashCode()}"
+
+    fun getDateRootSnapshot(scopeKey: String): String? =
+        prefs.getString(dateRootSnapshotKey(scopeKey), null)
+
+    fun saveDateRootSnapshot(scopeKey: String, json: String) {
+        prefs.edit { putString(dateRootSnapshotKey(scopeKey), json) }
+    }
+
+    fun clearDateRootSnapshots() {
+        val keys = prefs.all.keys.filter { it.startsWith("date_root_snapshot_") }
+        if (keys.isEmpty()) return
+        prefs.edit {
+            keys.forEach { remove(it) }
+        }
+    }
+
     fun clear() {
         prefs.edit { clear() }
     }
