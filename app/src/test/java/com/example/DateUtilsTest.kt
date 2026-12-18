@@ -9,10 +9,21 @@ class DateUtilsTest {
 
     @Test
     fun testFormatMediaDate_validTimestamp() {
-        // Timestamp for 2024-05-15 UTC
+        // Timestamp for 2024-05-15 12:00:00 UTC
         val ts = 1715774400000L
         val formatted = DateUtils.formatMediaDate(ts, null, "yyyy-MM")
         assertEquals("2024-05", formatted)
+
+        // Default format with named unknownLabel must format the actual date, not fail
+        val defaultFormatted = DateUtils.formatMediaDate(
+            timestamp = ts,
+            offset = "+02:00",
+            unknownLabel = "Unbekannt"
+        )
+        assertEquals("15.05.2024 14:00:00", defaultFormatted)
+
+        // Missing timestamp returns the provided localized unknownLabel
+        assertEquals("Unbekannt", DateUtils.formatMediaDate(null, null, unknownLabel = "Unbekannt"))
     }
 
     @Test

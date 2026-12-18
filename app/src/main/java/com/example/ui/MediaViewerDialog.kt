@@ -1699,7 +1699,11 @@ fun MetadataContent(
 
     val unknownLabel = stringResource(R.string.unknown)
     val size = media.metadata?.size
-    val dateStr = DateUtils.formatMediaDate(media.metadata?.creationDate, media.metadata?.creationDateOffset, unknownLabel)
+    val dateStr = DateUtils.formatMediaDate(
+        timestamp = media.metadata?.creationDate,
+        offset = media.metadata?.creationDateOffset,
+        unknownLabel = unknownLabel
+    )
     val mediaTypeLabel = when {
         media.isVideo -> stringResource(R.string.type_video)
         media.isLivePhoto -> stringResource(R.string.type_live_photo)
