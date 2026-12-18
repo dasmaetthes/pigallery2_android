@@ -4922,7 +4922,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         return@launch
                     }
                     val bodyString = response.body?.string() ?: ""
-                    val currentVersion = com.example.BuildConfig.VERSION_NAME.ifBlank { "2.7" }
+                    val currentVersion = com.example.BuildConfig.VERSION_NAME.ifBlank { "2.8" }
 
                     prefs.lastUpdateCheck = now
                     _updateState.value = evaluateReleaseJson(bodyString, currentVersion)

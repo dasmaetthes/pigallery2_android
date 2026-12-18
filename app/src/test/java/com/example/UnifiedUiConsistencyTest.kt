@@ -975,5 +975,49 @@ class UnifiedUiConsistencyTest {
         composeTestRule.onNodeWithTag("settings_tab_0").performClick()
         composeTestRule.waitForIdle()
     }
+
+    @Test
+    fun `AdvancedQueryBuilderDialog renders clean full-width attributes, visible AND-OR connector, toggleable grouping, and non-wrapping actions`() {
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        vm.updateSearchQueryText("keyword:Paris AND keyword:2022")
+        var appliedQuery: String? = null
+
+        composeTestRule.setContent {
+            MyApplicationTheme(themeColorOption = "Purple", darkTheme = true, isOledMode = false) {
+                com.example.ui.AdvancedQueryBuilderDialog(
+                    viewModel = vm,
+                    canManageAlbums = true,
+                    onDismissRequest = {},
+                    onSearchApplied = { appliedQuery = it }
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+
+        // Full-width attribute selectors and centered AND/OR connectors between filters are displayed
+        composeTestRule.onNodeWithTag("query_builder_attribute_0").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("query_builder_connector_and_0").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("query_builder_connector_or_0").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("query_builder_attribute_1").performScrollTo().assertIsDisplayed()
+
+        // Grouping parentheses stay hidden by default until toggled on
+        composeTestRule.onNodeWithTag("query_builder_open_paren_0").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("query_builder_toggle_grouping").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("query_builder_open_paren_0").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("query_builder_close_paren_0").performScrollTo().assertIsDisplayed()
+
+        // Switch connector from AND to OR and apply search
+        composeTestRule.onNodeWithTag("query_builder_connector_or_0").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("query_builder_clear_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("query_builder_save_album_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("query_builder_search_button").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals("keyword:Paris OR keyword:2022", appliedQuery)
+    }
 }
 

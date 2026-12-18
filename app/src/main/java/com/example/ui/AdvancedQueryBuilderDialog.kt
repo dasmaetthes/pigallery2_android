@@ -1,27 +1,93 @@
 package com.example.ui
 
 import android.app.DatePickerDialog
-import androidx.compose.animation.*
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
+import androidx.compose.material.icons.automirrored.outlined.Label
+import androidx.compose.material.icons.automirrored.outlined.Subject
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.DateRange
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SuggestionChip
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -29,7 +95,6 @@ import androidx.compose.ui.window.PopupProperties
 import com.example.R
 import com.example.util.rememberTvCapabilities
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -39,7 +104,25 @@ data class VisualQueryRow(
     val attribute: String = "person", // "person", "keyword", "place", "caption", "file-name", "directory", "date", "rating", "person-count"
     val value: String = "",
     val closeParen: String = "",      // "", ")", "))", etc.
-    val connector: String = "AND"      // "AND", "OR"
+    val connector: String = "AND"     // "AND", "OR"
+)
+
+private data class QueryAttributeOption(
+    val key: String,
+    val labelRes: Int,
+    val icon: ImageVector
+)
+
+private val QUERY_ATTRIBUTE_OPTIONS = listOf(
+    QueryAttributeOption("person", R.string.attr_person, Icons.Outlined.Person),
+    QueryAttributeOption("keyword", R.string.attr_keyword, Icons.AutoMirrored.Outlined.Label),
+    QueryAttributeOption("place", R.string.attr_place, Icons.Outlined.LocationOn),
+    QueryAttributeOption("caption", R.string.attr_caption, Icons.AutoMirrored.Outlined.Subject),
+    QueryAttributeOption("file-name", R.string.attr_filename, Icons.AutoMirrored.Outlined.InsertDriveFile),
+    QueryAttributeOption("directory", R.string.attr_directory, Icons.Outlined.Folder),
+    QueryAttributeOption("date", R.string.attr_date, Icons.Outlined.DateRange),
+    QueryAttributeOption("rating", R.string.attr_rating, Icons.Outlined.StarOutline),
+    QueryAttributeOption("person-count", R.string.attr_person_count, Icons.Outlined.Groups)
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -51,16 +134,14 @@ fun AdvancedQueryBuilderDialog(
     onSearchApplied: (String) -> Unit,
     onSaveAsAlbum: (String) -> Unit = {}
 ) {
-    val context = LocalContext.current
     val tvCapabilities = rememberTvCapabilities()
     val effectiveCanManageAlbums = tvCapabilities.canManageAlbums(canManageAlbums)
     val coroutineScope = rememberCoroutineScope()
-    
+
     val initialQuery by viewModel.searchQuery.collectAsState()
     var rows by remember(initialQuery) {
         mutableStateOf(
             if (initialQuery.isNotEmpty()) {
-                // If there's an existing query, let's try to parse it into rows
                 tryParseQueryToRows(initialQuery)
             } else {
                 listOf(VisualQueryRow())
@@ -68,8 +149,18 @@ fun AdvancedQueryBuilderDialog(
         )
     }
 
+    var showGrouping by remember(initialQuery) {
+        mutableStateOf(rows.any { it.openParen.isNotEmpty() || it.closeParen.isNotEmpty() })
+    }
+
     val compiledQuery = remember(rows) {
         compileVisualQuery(rows)
+    }
+
+    val canReset = remember(rows) {
+        rows.size > 1 || rows.any {
+            it.value.isNotEmpty() || it.openParen.isNotEmpty() || it.closeParen.isNotEmpty()
+        }
     }
 
     Dialog(
@@ -79,55 +170,103 @@ fun AdvancedQueryBuilderDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.95f)
-                .widthIn(max = 640.dp)
-                .fillMaxHeight(0.85f),
+                .widthIn(max = 600.dp)
+                .fillMaxHeight(0.88f)
+                .imePadding(),
             shape = RoundedCornerShape(28.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 6.dp
+            tonalElevation = 6.dp,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(24.dp)
+                    .padding(horizontal = 16.dp, vertical = 16.dp)
             ) {
-                // Header
+                // Header: Title + optional ( ) Grouping Toggle + Close
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.Tune,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(
-                            text = stringResource(R.string.advanced_search),
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
-                        )
                     }
+
+                    Text(
+                        text = stringResource(R.string.advanced_search),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    // Compact ( ) Grouping Toggle (48dp touch target)
+                    IconButton(
+                        onClick = { showGrouping = !showGrouping },
+                        modifier = Modifier
+                            .tvFocus(shape = CircleShape)
+                            .testTag("query_builder_toggle_grouping")
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (showGrouping) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHighest
+                            },
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (showGrouping) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                }
+                            )
+                        ) {
+                            Text(
+                                text = "( )",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (showGrouping) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+
                     IconButton(
                         onClick = onDismissRequest,
-                        modifier = Modifier.tvFocus(shape = CircleShape)
+                        modifier = Modifier
+                            .tvFocus(shape = CircleShape)
+                            .testTag("query_builder_close_button")
                     ) {
-                        Icon(imageVector = Icons.Default.Close, contentDescription = stringResource(R.string.close))
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = stringResource(R.string.close)
+                        )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                Spacer(modifier = Modifier.height(10.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                 Spacer(modifier = Modifier.height(12.dp))
 
                 // Scrollable filters list
@@ -141,346 +280,195 @@ fun AdvancedQueryBuilderDialog(
                         modifier = Modifier
                             .fillMaxSize()
                             .verticalScroll(scrollState),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         rows.forEachIndexed { index, row ->
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-                                ),
-                                shape = RoundedCornerShape(16.dp),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(12.dp)
-                                ) {
-                                    // Row control: Delete button at top-right
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = stringResource(R.string.filter_number, index + 1),
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        if (rows.size > 1) {
-                                            IconButton(
-                                                onClick = {
-                                                    rows = rows.toMutableList().apply { removeAt(index) }
-                                                },
-                                                modifier = Modifier
-                                                    .size(48.dp)
-                                                    .tvFocus(shape = CircleShape)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Delete,
-                                                    contentDescription = stringResource(R.string.remove_filter),
-                                                    tint = MaterialTheme.colorScheme.error,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
+                            QueryFilterCard(
+                                index = index,
+                                row = row,
+                                canDelete = rows.size > 1,
+                                showGrouping = showGrouping,
+                                viewModel = viewModel,
+                                onDelete = {
+                                    rows = rows.toMutableList().apply { removeAt(index) }
+                                },
+                                onAttributeSelected = { key ->
+                                    coroutineScope.launch {
+                                        delay(100)
+                                        rows = rows.toMutableList().apply {
+                                            if (index in indices) {
+                                                this[index] = this[index].copy(attribute = key, value = "")
                                             }
                                         }
                                     }
-
-                                    Spacer(modifier = Modifier.height(8.dp))
-
-                                    // Main controls flow or row
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        // Open parenthesis selector
-                                        Box(modifier = Modifier.width(85.dp)) {
-                                            var expanded by remember { mutableStateOf(false) }
-                                            OutlinedTextField(
-                                                value = row.openParen.ifEmpty { "-" },
-                                                onValueChange = {},
-                                                readOnly = true,
-                                                label = { Text("(") },
-                                                textStyle = MaterialTheme.typography.bodyMedium,
-                                                trailingIcon = {
-                                                    Icon(
-                                                        imageVector = Icons.Default.ArrowDropDown,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.clickable { expanded = true }
-                                                    )
-                                                },
-                                                modifier = Modifier
-                                                    .clickable { expanded = true }
-                                            )
-                                            DropdownMenu(
-                                                expanded = expanded,
-                                                onDismissRequest = { expanded = false }
-                                            ) {
-                                                listOf("", "(", "((", "(((").forEach { valName ->
-                                                    DropdownMenuItem(
-                                                        text = { Text(valName.ifEmpty { "-" }) },
-                                                        modifier = Modifier.tvFocus(shape = RoundedCornerShape(8.dp)),
-                                                        onClick = {
-                                                            if (expanded) {
-                                                                expanded = false
-                                                                coroutineScope.launch {
-                                                                    delay(150)
-                                                                    rows = rows.toMutableList().apply {
-                                                                        if (index in indices) {
-                                                                            this[index] = this[index].copy(openParen = valName)
-                                                                        }
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                    )
-                                                }
-                                            }
-                                        }
-
-                                        // Attribute selector
-                                        Box(modifier = Modifier.weight(1f)) {
-                                            var expanded by remember { mutableStateOf(false) }
-                                            val attributeLabels = mapOf(
-                                                "person" to stringResource(R.string.attr_person),
-                                                "keyword" to stringResource(R.string.attr_keyword),
-                                                "place" to stringResource(R.string.attr_place),
-                                                "caption" to stringResource(R.string.attr_caption),
-                                                "file-name" to stringResource(R.string.attr_filename),
-                                                "directory" to stringResource(R.string.attr_directory),
-                                                "date" to stringResource(R.string.attr_date),
-                                                "rating" to stringResource(R.string.attr_rating),
-                                                "person-count" to stringResource(R.string.attr_person_count)
-                                            )
-                                            OutlinedTextField(
-                                                value = attributeLabels[row.attribute] ?: row.attribute,
-                                                onValueChange = {},
-                                                readOnly = true,
-                                                label = { Text(stringResource(R.string.attribute_label)) },
-                                                textStyle = MaterialTheme.typography.bodyMedium,
-                                                trailingIcon = {
-                                                    Icon(
-                                                        imageVector = Icons.Default.ArrowDropDown,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.clickable { expanded = true }
-                                                    )
-                                                },
-                                                modifier = Modifier
-                                                    .clickable { expanded = true }
-                                            )
-                                            DropdownMenu(
-                                                expanded = expanded,
-                                                onDismissRequest = { expanded = false }
-                                            ) {
-                                                attributeLabels.forEach { (key, label) ->
-                                                    DropdownMenuItem(
-                                                        text = { Text(label) },
-                                                        modifier = Modifier.tvFocus(shape = RoundedCornerShape(8.dp)),
-                                                        onClick = {
-                                                            if (expanded) {
-                                                                expanded = false
-                                                                coroutineScope.launch {
-                                                                    delay(150)
-                                                                    rows = rows.toMutableList().apply {
-                                                                        if (index in indices) {
-                                                                            this[index] = this[index].copy(attribute = key, value = "")
-                                                                        }
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                    )
-                                                }
-                                            }
-                                        }
-
-                                        // Close parenthesis selector
-                                        Box(modifier = Modifier.width(85.dp)) {
-                                            var expanded by remember { mutableStateOf(false) }
-                                            OutlinedTextField(
-                                                value = row.closeParen.ifEmpty { "-" },
-                                                onValueChange = {},
-                                                readOnly = true,
-                                                label = { Text(")") },
-                                                textStyle = MaterialTheme.typography.bodyMedium,
-                                                trailingIcon = {
-                                                    Icon(
-                                                        imageVector = Icons.Default.ArrowDropDown,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.clickable { expanded = true }
-                                                    )
-                                                },
-                                                modifier = Modifier
-                                                    .clickable { expanded = true }
-                                            )
-                                            DropdownMenu(
-                                                expanded = expanded,
-                                                onDismissRequest = { expanded = false }
-                                            ) {
-                                                listOf("", ")", "))", ")))").forEach { valName ->
-                                                    DropdownMenuItem(
-                                                        text = { Text(valName.ifEmpty { "-" }) },
-                                                        modifier = Modifier.tvFocus(shape = RoundedCornerShape(8.dp)),
-                                                        onClick = {
-                                                            if (expanded) {
-                                                                expanded = false
-                                                                coroutineScope.launch {
-                                                                    delay(150)
-                                                                    rows = rows.toMutableList().apply {
-                                                                        if (index in indices) {
-                                                                            this[index] = this[index].copy(closeParen = valName)
-                                                                        }
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                    )
-                                                }
-                                            }
+                                },
+                                onValueChange = { newValue ->
+                                    rows = rows.toMutableList().apply {
+                                        if (index in indices) {
+                                            this[index] = this[index].copy(value = newValue)
                                         }
                                     }
-
-                                    Spacer(modifier = Modifier.height(12.dp))
-
-                                    // Value Input field with Autocomplete/Suggestions & helpers
-                                    FilterValueInputSection(
-                                        viewModel = viewModel,
-                                        row = row,
-                                        onValueChange = { newValue ->
-                                            rows = rows.toMutableList().apply {
-                                                this[index] = this[index].copy(value = newValue)
-                                            }
+                                },
+                                onOpenParenChange = { openParen ->
+                                    rows = rows.toMutableList().apply {
+                                        if (index in indices) {
+                                            this[index] = this[index].copy(openParen = openParen)
                                         }
-                                    )
-
-                                    // Linking Connector choice at the bottom of the card (only shown if not the last card)
-                                    if (index < rows.size - 1) {
-                                        Spacer(modifier = Modifier.height(12.dp))
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.Center,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = stringResource(R.string.connector_to_next_filter),
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            Spacer(modifier = Modifier.width(16.dp))
-                                            FilterChip(
-                                                selected = row.connector == "AND",
-                                                onClick = {
-                                                    rows = rows.toMutableList().apply {
-                                                        this[index] = this[index].copy(connector = "AND")
-                                                    }
-                                                },
-                                                label = { Text(stringResource(R.string.connector_and)) },
-                                                modifier = Modifier.tvFocus(shape = RoundedCornerShape(8.dp))
-                                            )
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            FilterChip(
-                                                selected = row.connector == "OR",
-                                                onClick = {
-                                                    rows = rows.toMutableList().apply {
-                                                        this[index] = this[index].copy(connector = "OR")
-                                                    }
-                                                },
-                                                label = { Text(stringResource(R.string.connector_or)) },
-                                                modifier = Modifier.tvFocus(shape = RoundedCornerShape(8.dp))
-                                            )
+                                    }
+                                },
+                                onCloseParenChange = { closeParen ->
+                                    rows = rows.toMutableList().apply {
+                                        if (index in indices) {
+                                            this[index] = this[index].copy(closeParen = closeParen)
                                         }
                                     }
                                 }
+                            )
+
+                            // Clear visual AND / OR connector placed cleanly BETWEEN filter cards
+                            if (index < rows.size - 1) {
+                                QueryConnectorDivider(
+                                    index = index,
+                                    selectedConnector = row.connector,
+                                    onConnectorSelected = { nextConnector ->
+                                        rows = rows.toMutableList().apply {
+                                            if (index in indices) {
+                                                this[index] = this[index].copy(connector = nextConnector)
+                                            }
+                                        }
+                                    }
+                                )
                             }
                         }
 
-                        // Add Filter button
-                        Button(
+                        Spacer(modifier = Modifier.height(2.dp))
+
+                        // Full-width Add Filter button — never wraps mid-word
+                        FilledTonalButton(
                             onClick = {
                                 rows = rows + VisualQueryRow(connector = "AND")
                             },
                             modifier = Modifier
-                                .align(Alignment.CenterHorizontally)
+                                .fillMaxWidth()
                                 .defaultMinSize(minHeight = 48.dp)
-                                .tvFocus(shape = RoundedCornerShape(20.dp)),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                            )
+                                .tvFocus(shape = RoundedCornerShape(14.dp))
+                                .testTag("query_builder_add_filter_button"),
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
                         ) {
-                            Icon(imageVector = Icons.Default.Add, contentDescription = null)
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.add_filter_attribute))
+                            Text(
+                                text = stringResource(R.string.add_filter_attribute),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
+
+                        Spacer(modifier = Modifier.height(4.dp))
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(10.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                Spacer(modifier = Modifier.height(10.dp))
 
-                // Bottom section: live preview and search actions
-                Card(
+                // Compact Query Preview with integrated Reset button so nothing crowds the bottom action bar
+                Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                    ),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(12.dp)
+                            .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 10.dp)
                     ) {
-                        Text(
-                            text = stringResource(R.string.query_preview),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(R.string.query_preview),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+
+                            TextButton(
+                                onClick = {
+                                    rows = listOf(VisualQueryRow())
+                                    showGrouping = false
+                                },
+                                enabled = canReset,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .tvFocus(shape = RoundedCornerShape(10.dp))
+                                    .testTag("query_builder_clear_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.RestartAlt,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = stringResource(R.string.reset_filters),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
                         Text(
                             text = compiledQuery.ifEmpty { stringResource(R.string.empty_query) },
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = if (compiledQuery.isNotEmpty()) FontFamily.Monospace else FontFamily.Default,
                             fontWeight = FontWeight.Medium,
-                            color = if (compiledQuery.isEmpty()) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f) else MaterialTheme.colorScheme.onSurface
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            color = if (compiledQuery.isEmpty()) {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            modifier = Modifier.padding(end = 6.dp)
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
-                // Action buttons
+                // Spacious primary Action Bar — single-line labels with generous width on every screen size
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    OutlinedButton(
-                        onClick = {
-                            rows = listOf(VisualQueryRow())
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = 48.dp)
-                            .tvFocus(shape = RoundedCornerShape(20.dp))
-                            .testTag("query_builder_clear_button")
-                    ) {
-                        Text(stringResource(R.string.clear_all))
-                    }
-
                     if (effectiveCanManageAlbums && compiledQuery.isNotBlank()) {
                         FilledTonalIconButton(
                             onClick = { onSaveAsAlbum(compiledQuery) },
                             modifier = Modifier
-                                .size(48.dp)
                                 .testTag("query_builder_save_album_button")
                                 .tvFocus(shape = CircleShape)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.BookmarkAdd,
-                                contentDescription = stringResource(R.string.save_search_as_album)
+                                contentDescription = stringResource(R.string.save_search_as_album),
+                                modifier = Modifier.size(22.dp)
                             )
                         }
                     }
@@ -492,16 +480,438 @@ fun AdvancedQueryBuilderDialog(
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minHeight = 48.dp)
-                            .tvFocus(shape = RoundedCornerShape(20.dp))
-                            .testTag("query_builder_search_button")
+                            .tvFocus(shape = RoundedCornerShape(14.dp))
+                            .testTag("query_builder_search_button"),
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp)
                     ) {
-                        Icon(imageVector = Icons.Default.Search, contentDescription = null)
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(stringResource(R.string.search))
+                        Text(
+                            text = stringResource(R.string.search),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun QueryFilterCard(
+    index: Int,
+    row: VisualQueryRow,
+    canDelete: Boolean,
+    showGrouping: Boolean,
+    viewModel: GalleryViewModel,
+    onDelete: () -> Unit,
+    onAttributeSelected: (String) -> Unit,
+    onValueChange: (String) -> Unit,
+    onOpenParenChange: (String) -> Unit,
+    onCloseParenChange: (String) -> Unit
+) {
+    val selectedOption = remember(row.attribute) {
+        QUERY_ATTRIBUTE_OPTIONS.firstOrNull { it.key == row.attribute } ?: QUERY_ATTRIBUTE_OPTIONS.first()
+    }
+    var attributeMenuExpanded by remember { mutableStateOf(false) }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("query_builder_filter_card_$index"),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+        ) {
+            // Card Header: Filter badge + optional Delete action
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                ) {
+                    Text(
+                        text = stringResource(R.string.filter_number, index + 1),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+
+                if (canDelete) {
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier
+                            .tvFocus(shape = CircleShape)
+                            .testTag("query_builder_remove_filter_$index")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteOutline,
+                            contentDescription = stringResource(R.string.remove_filter),
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Full-width Attribute Selector — never wraps attribute labels across lines
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Surface(
+                    onClick = { attributeMenuExpanded = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 52.dp)
+                        .tvFocus(shape = RoundedCornerShape(12.dp))
+                        .testTag("query_builder_attribute_$index"),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (attributeMenuExpanded) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                        }
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = selectedOption.icon,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.attribute_label),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = stringResource(selectedOption.labelRes),
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Default.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                DropdownMenu(
+                    expanded = attributeMenuExpanded,
+                    onDismissRequest = { attributeMenuExpanded = false }
+                ) {
+                    QUERY_ATTRIBUTE_OPTIONS.forEach { option ->
+                        val isSelected = option.key == row.attribute
+                        DropdownMenuItem(
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = option.icon,
+                                    contentDescription = null,
+                                    tint = if (isSelected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            },
+                            text = {
+                                Text(
+                                    text = stringResource(option.labelRes),
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            trailingIcon = if (isSelected) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                            modifier = Modifier.tvFocus(shape = RoundedCornerShape(8.dp)),
+                            onClick = {
+                                attributeMenuExpanded = false
+                                onAttributeSelected(option.key)
+                            }
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Value Input field with Autocomplete/Suggestions & quick helpers
+            FilterValueInputSection(
+                viewModel = viewModel,
+                row = row,
+                onValueChange = onValueChange
+            )
+
+            // Optional Parentheses / Grouping controls on their own clean 2-column row
+            AnimatedVisibility(
+                visible = showGrouping || row.openParen.isNotEmpty() || row.closeParen.isNotEmpty(),
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ParenthesisSelector(
+                        label = stringResource(R.string.open_parenthesis),
+                        value = row.openParen,
+                        options = listOf("", "(", "((", "((("),
+                        testTag = "query_builder_open_paren_$index",
+                        onSelected = onOpenParenChange,
+                        modifier = Modifier.weight(1f)
+                    )
+                    ParenthesisSelector(
+                        label = stringResource(R.string.close_parenthesis),
+                        value = row.closeParen,
+                        options = listOf("", ")", "))", ")))"),
+                        testTag = "query_builder_close_paren_$index",
+                        onSelected = onCloseParenChange,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ParenthesisSelector(
+    label: String,
+    value: String,
+    options: List<String>,
+    testTag: String,
+    onSelected: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    Box(modifier = modifier) {
+        Surface(
+            onClick = { expanded = true },
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp)
+                .tvFocus(shape = RoundedCornerShape(10.dp))
+                .testTag(testTag),
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (value.isNotEmpty()) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                }
+            )
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = value.ifEmpty { "–" },
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    color = if (value.isNotEmpty()) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Icon(
+                    imageVector = Icons.Default.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
+            options.forEach { option ->
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = option.ifEmpty { "–" },
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = if (option == value) FontWeight.Bold else FontWeight.Normal
+                        )
+                    },
+                    modifier = Modifier.tvFocus(shape = RoundedCornerShape(8.dp)),
+                    onClick = {
+                        expanded = false
+                        onSelected(option)
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QueryConnectorDivider(
+    index: Int,
+    selectedConnector: String,
+    onConnectorSelected: (String) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        HorizontalDivider(
+            modifier = Modifier.weight(1f),
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+        )
+
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+        ) {
+            Row(
+                modifier = Modifier.padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ConnectorSegmentPill(
+                    label = stringResource(R.string.connector_and),
+                    selected = selectedConnector == "AND",
+                    testTag = "query_builder_connector_and_$index",
+                    onClick = { onConnectorSelected("AND") }
+                )
+                ConnectorSegmentPill(
+                    label = stringResource(R.string.connector_or),
+                    selected = selectedConnector == "OR",
+                    testTag = "query_builder_connector_or_$index",
+                    onClick = { onConnectorSelected("OR") }
+                )
+            }
+        }
+
+        HorizontalDivider(
+            modifier = Modifier.weight(1f),
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+        )
+    }
+}
+
+@Composable
+private fun ConnectorSegmentPill(
+    label: String,
+    selected: Boolean,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .defaultMinSize(minWidth = 68.dp, minHeight = 48.dp)
+            .clip(RoundedCornerShape(50))
+            .background(
+                if (selected) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    Color.Transparent
+                }
+            )
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .tvFocus(shape = RoundedCornerShape(50))
+            .testTag(testTag)
+            .padding(horizontal = 16.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = if (selected) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            maxLines = 1,
+            softWrap = false
+        )
     }
 }
 
@@ -513,7 +923,6 @@ fun FilterValueInputSection(
     onValueChange: (String) -> Unit
 ) {
     val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
 
     var textInput by remember { mutableStateOf(row.value) }
     var suggestions by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -607,7 +1016,15 @@ fun FilterValueInputSection(
                     textInput = it
                     onValueChange(it)
                 },
-                label = { Text(stringResource(R.string.filter_value)) },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                label = {
+                    Text(
+                        text = stringResource(R.string.filter_value),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
                 placeholder = {
                     val placeholderText = when (row.attribute) {
                         "date" -> stringResource(R.string.placeholder_date)
@@ -615,7 +1032,11 @@ fun FilterValueInputSection(
                         "person-count" -> stringResource(R.string.placeholder_person_count)
                         else -> stringResource(R.string.placeholder_enter_value)
                     }
-                    Text(placeholderText)
+                    Text(
+                        text = placeholderText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 },
                 trailingIcon = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -640,7 +1061,10 @@ fun FilterValueInputSection(
                                 },
                                 modifier = Modifier.tvFocus(shape = CircleShape)
                             ) {
-                                Icon(imageVector = Icons.Default.DateRange, contentDescription = stringResource(R.string.pick_date))
+                                Icon(
+                                    imageVector = Icons.Default.DateRange,
+                                    contentDescription = stringResource(R.string.pick_date)
+                                )
                             }
                         }
                         if (textInput.isNotEmpty()) {
@@ -651,13 +1075,15 @@ fun FilterValueInputSection(
                                 },
                                 modifier = Modifier.tvFocus(shape = CircleShape)
                             ) {
-                                Icon(imageVector = Icons.Default.Clear, contentDescription = stringResource(R.string.clear))
+                                Icon(
+                                    imageVector = Icons.Default.Clear,
+                                    contentDescription = stringResource(R.string.clear)
+                                )
                             }
                         }
                     }
                 },
-                modifier = Modifier
-                    .fillMaxWidth()
+                modifier = Modifier.fillMaxWidth()
             )
 
             // Autocomplete suggestions dropdown (for text attributes)
@@ -670,7 +1096,13 @@ fun FilterValueInputSection(
                 ) {
                     displayedSuggestions.forEach { suggestion ->
                         DropdownMenuItem(
-                            text = { Text(suggestion) },
+                            text = {
+                                Text(
+                                    text = suggestion,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
                             onClick = {
                                 if (suggestionsExpanded) {
                                     suggestionsExpanded = false
@@ -699,7 +1131,14 @@ fun FilterValueInputSection(
                             onValueChange(suggestion)
                             suggestionsExpanded = false
                         },
-                        label = { Text(suggestion) },
+                        label = {
+                            Text(
+                                text = suggestion,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         modifier = Modifier.tvFocus(shape = RoundedCornerShape(8.dp))
                     )
                 }
@@ -739,7 +1178,14 @@ fun FilterValueInputSection(
                             textInput = value
                             onValueChange(value)
                         },
-                        label = { Text(label) },
+                        label = {
+                            Text(
+                                text = label,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         modifier = Modifier.tvFocus(shape = RoundedCornerShape(8.dp))
                     )
                 }

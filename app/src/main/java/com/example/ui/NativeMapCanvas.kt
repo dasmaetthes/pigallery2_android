@@ -649,7 +649,7 @@ internal class NativeMapTileStore(
                     val url = buildTileUrl(provider.url, zoom, x, y)
                     val request = Request.Builder()
                         .url(url)
-                        .header("User-Agent", "PiGallery2Android/2.7 (Android)")
+                        .header("User-Agent", "PiGallery2Android/${com.example.BuildConfig.VERSION_NAME.ifBlank { "2.8" }} (Android)")
                         .build()
                     okHttpClient.newCall(request).execute().use { response ->
                         if (response.isSuccessful) {

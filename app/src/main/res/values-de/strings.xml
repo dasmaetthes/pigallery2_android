@@ -193,6 +193,10 @@
     <string name="query_preview">Abfragevorschau:</string>
     <string name="empty_query">(leere Abfrage)</string>
     <string name="clear_all">Alles zurücksetzen</string>
+    <string name="reset_filters">Zurücksetzen</string>
+    <string name="grouping_parentheses">Klammern ( )</string>
+    <string name="open_parenthesis">Öffnen (</string>
+    <string name="close_parenthesis">Schließen )</string>
     <string name="filter_value">Filterwert</string>
     <string name="placeholder_date">z. B. 2023, 2023-05-10, 2023-01..2023-12</string>
     <string name="placeholder_rating">z. B. 4, &gt;=4, 1..3</string>

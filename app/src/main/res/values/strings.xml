@@ -193,6 +193,10 @@
     <string name="query_preview">Query Preview:</string>
     <string name="empty_query">(empty query)</string>
     <string name="clear_all">Clear All</string>
+    <string name="reset_filters">Reset</string>
+    <string name="grouping_parentheses">Grouping ( )</string>
+    <string name="open_parenthesis">Open (</string>
+    <string name="close_parenthesis">Close )</string>
     <string name="filter_value">Filter Value</string>
     <string name="placeholder_date">e.g., 2023, 2023-05-10, 2023-01..2023-12</string>
     <string name="placeholder_rating">e.g., 4, &gt;=4, 1..3</string>

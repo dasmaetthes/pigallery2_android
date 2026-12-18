@@ -193,6 +193,10 @@
     <string name="query_preview">Попередній перегляд запиту:</string>
     <string name="empty_query">(порожній запит)</string>
     <string name="clear_all">Очистити все</string>
+    <string name="reset_filters">Скинути</string>
+    <string name="grouping_parentheses">Дужки ( )</string>
+    <string name="open_parenthesis">Відкрити (</string>
+    <string name="close_parenthesis">Закрити )</string>
     <string name="filter_value">Значення фільтра</string>
     <string name="placeholder_date">напр., 2023, 2023-05-10, 2023-01..2023-12</string>
     <string name="placeholder_rating">напр., 4, &gt;=4, 1..3</string>
