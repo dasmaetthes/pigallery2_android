@@ -22,4 +22,5 @@ node_modules/
 gradlew.bat
 gradlew
 pigallery2-release-key.jks
+**/assets/adi-registration.properties
 
