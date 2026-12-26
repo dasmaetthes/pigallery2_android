@@ -27,12 +27,11 @@ import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Deselect
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MoreVert
@@ -201,6 +200,7 @@ fun UnifiedGlobalTopAppBar(
         ActiveTab.GALLERY -> gallerySearchDownTarget
         ActiveTab.ALBUMS -> albumsGridFirstItemFocusRequester
         ActiveTab.PERSONS -> personsGridFirstItemFocusRequester
+        ActiveTab.FACE_REVIEW -> personsGridFirstItemFocusRequester
         ActiveTab.REDISCOVER -> rediscoverGridFirstItemFocusRequester
         ActiveTab.SETTINGS -> settingsFirstItemFocusRequester
     }
@@ -311,7 +311,7 @@ fun UnifiedGlobalTopAppBar(
                                 .testTag("select_edit_metadata_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Edit,
+                                imageVector = Icons.Default.LocalOffer,
                                 contentDescription = stringResource(R.string.batch_edit_metadata)
                             )
                         }
@@ -425,7 +425,7 @@ fun UnifiedGlobalTopAppBar(
                                 ActiveTab.REDISCOVER -> {
                                     viewModel.openGlobalSearch()
                                 }
-                                ActiveTab.SETTINGS -> {}
+                                ActiveTab.FACE_REVIEW, ActiveTab.SETTINGS -> {}
                             }
                         },
                         modifier = Modifier
@@ -848,6 +848,7 @@ private fun UnifiedTopBarTitleContent(
             }
             ActiveTab.ALBUMS -> selectedAlbum?.name ?: stringResource(R.string.albums)
             ActiveTab.PERSONS -> selectedPerson?.name ?: stringResource(R.string.persons)
+            ActiveTab.FACE_REVIEW -> stringResource(R.string.face_review_title)
             ActiveTab.REDISCOVER -> stringResource(R.string.rediscover)
             ActiveTab.SETTINGS -> stringResource(R.string.settings)
         }
@@ -908,7 +909,7 @@ private fun UnifiedTopBarTitleContent(
                     if (total > 0) stringResource(R.string.memories_count, total) else null
                 } else null
             }
-            ActiveTab.SETTINGS -> null
+            ActiveTab.FACE_REVIEW, ActiveTab.SETTINGS -> null
         }
 
         Column {
@@ -1169,7 +1170,7 @@ private fun UnifiedOverflowMenu(
                                     }
                                 }
                                 ActiveTab.REDISCOVER -> viewModel.refreshRediscover()
-                                ActiveTab.SETTINGS -> {}
+                                ActiveTab.FACE_REVIEW, ActiveTab.SETTINGS -> {}
                             }
                         }
                     },
@@ -1185,28 +1186,7 @@ private fun UnifiedOverflowMenu(
                 )
             }
 
-            val isXmpEditorEnabled by viewModel.isXmpEditorEnabled.collectAsState()
-            val showFaceReview = activeTab == ActiveTab.PERSONS &&
-                tvCapabilities.canUseXmpMetadataEditor(isXmpEditorEnabled)
-            if (showFaceReview) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.face_check_title)) },
-                    onClick = {
-                        dismissMenuAndRun { onOpenFaceReview() }
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Default.Face,
-                            contentDescription = null
-                        )
-                    },
-                    modifier = Modifier
-                        .tvFocus(shape = RoundedCornerShape(8.dp))
-                        .testTag("menu_face_review")
-                )
-            }
-
-            val hasGroup1Items = activeTab == ActiveTab.GALLERY || showDeleteAlbum || showTvRefresh || showFaceReview
+            val hasGroup1Items = activeTab == ActiveTab.GALLERY || showDeleteAlbum || showTvRefresh
 
             // --- Group 2: Share Link Action ---
             val currentShareTarget: ShareTarget? = if (!tvCapabilities.allowShareLinks) null else when (activeTab) {

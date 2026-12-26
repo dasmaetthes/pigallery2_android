@@ -60,9 +60,13 @@ class PreferencesManager(context: Context) {
         private const val KEY_SERVER_LIVE_PHOTO_ENABLED = "server_live_photo_enabled"
         private const val KEY_SMART_SEARCH_EXT_CHECKED = "smart_search_ext_checked"
         private const val KEY_SMART_SEARCH_EXT_INSTALLED = "smart_search_ext_installed"
+        private const val KEY_SMART_SEARCH_CAN_USE = "smart_search_can_use"
+        private const val KEY_SMART_SEARCH_MIN_ROLE = "smart_search_min_role"
+        private const val KEY_SMART_SEARCH_DETECTOR_VERSION = "smart_search_detector_version"
         private const val KEY_SMART_SEARCH_EXT_ID = "smart_search_ext_id"
         private const val KEY_SMART_SEARCH_ENDPOINT = "smart_search_endpoint"
         private const val KEY_SMART_SEARCH_USER_PREF = "smart_search_user_pref"
+        private const val SMART_SEARCH_DETECTOR_VERSION = 2
         private const val KEY_XMP_EDITOR_EXT_CHECKED = "xmp_editor_ext_checked"
         private const val KEY_XMP_EDITOR_EXT_INSTALLED = "xmp_editor_ext_installed"
         private const val KEY_XMP_EDITOR_CAN_EDIT = "xmp_editor_can_edit"
@@ -241,12 +245,28 @@ class PreferencesManager(context: Context) {
         set(value) = prefs.edit { putBoolean(KEY_SERVER_LIVE_PHOTO_ENABLED, value) }
 
     var smartSearchExtensionChecked: Boolean
-        get() = prefs.getBoolean(KEY_SMART_SEARCH_EXT_CHECKED, false)
-        set(value) = prefs.edit { putBoolean(KEY_SMART_SEARCH_EXT_CHECKED, value) }
+        get() = prefs.getBoolean(KEY_SMART_SEARCH_EXT_CHECKED, false) &&
+            prefs.getInt(KEY_SMART_SEARCH_DETECTOR_VERSION, 0) >= SMART_SEARCH_DETECTOR_VERSION
+        set(value) = prefs.edit {
+            putBoolean(KEY_SMART_SEARCH_EXT_CHECKED, value)
+            if (value) {
+                putInt(KEY_SMART_SEARCH_DETECTOR_VERSION, SMART_SEARCH_DETECTOR_VERSION)
+            } else {
+                remove(KEY_SMART_SEARCH_DETECTOR_VERSION)
+            }
+        }
 
     var smartSearchExtensionInstalled: Boolean
         get() = prefs.getBoolean(KEY_SMART_SEARCH_EXT_INSTALLED, false)
         set(value) = prefs.edit { putBoolean(KEY_SMART_SEARCH_EXT_INSTALLED, value) }
+
+    var smartSearchCanUse: Boolean
+        get() = prefs.getBoolean(KEY_SMART_SEARCH_CAN_USE, smartSearchExtensionInstalled)
+        set(value) = prefs.edit { putBoolean(KEY_SMART_SEARCH_CAN_USE, value) }
+
+    var smartSearchMinRole: Int
+        get() = prefs.getInt(KEY_SMART_SEARCH_MIN_ROLE, UserRoles.USER)
+        set(value) = prefs.edit { putInt(KEY_SMART_SEARCH_MIN_ROLE, value) }
 
     var smartSearchExtensionId: String
         get() = prefs.getString(KEY_SMART_SEARCH_EXT_ID, "") ?: ""
@@ -265,7 +285,7 @@ class PreferencesManager(context: Context) {
         set(value) = prefs.edit { putInt(KEY_SMART_SEARCH_USER_PREF, value) }
 
     val isSmartSearchEffectivelyEnabled: Boolean
-        get() = smartSearchExtensionInstalled && smartSearchUserPref != 0
+        get() = smartSearchExtensionInstalled && smartSearchCanUse && smartSearchUserPref != 0
 
     var xmpEditorExtensionChecked: Boolean
         get() = prefs.getBoolean(KEY_XMP_EDITOR_EXT_CHECKED, false)
@@ -559,6 +579,9 @@ class PreferencesManager(context: Context) {
             remove(KEY_SERVER_LIVE_PHOTO_ENABLED)
             remove(KEY_SMART_SEARCH_EXT_CHECKED)
             remove(KEY_SMART_SEARCH_EXT_INSTALLED)
+            remove(KEY_SMART_SEARCH_CAN_USE)
+            remove(KEY_SMART_SEARCH_MIN_ROLE)
+            remove(KEY_SMART_SEARCH_DETECTOR_VERSION)
             remove(KEY_SMART_SEARCH_EXT_ID)
             remove(KEY_SMART_SEARCH_ENDPOINT)
             remove(KEY_SMART_SEARCH_USER_PREF)

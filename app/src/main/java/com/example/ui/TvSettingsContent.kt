@@ -612,9 +612,12 @@ private fun TvPlaybackAndGallerySettings(viewModel: GalleryViewModel) {
     val peopleFallback by viewModel.peopleFallbackToKeywords.collectAsState()
     val smartSearchInstalled by viewModel.isSmartSearchExtensionInstalled.collectAsState()
     val smartSearchChecked by viewModel.isSmartSearchExtensionChecked.collectAsState()
+    val smartSearchCanUse by viewModel.isSmartSearchCanUse.collectAsState()
+    val smartSearchMinRole by viewModel.smartSearchMinRole.collectAsState()
     val smartSearchChecking by viewModel.isSmartSearchChecking.collectAsState()
     val smartSearchEnabled by viewModel.isSmartSearchEnabled.collectAsState()
-    val canToggleSmartSearch = smartSearchInstalled && !smartSearchChecking
+    val smartSearchAllowed = smartSearchInstalled && smartSearchCanUse
+    val canToggleSmartSearch = smartSearchAllowed && !smartSearchChecking
 
     LaunchedEffect(Unit) {
         if (!smartSearchChecked) {
@@ -667,15 +670,18 @@ private fun TvPlaybackAndGallerySettings(viewModel: GalleryViewModel) {
 
         val smartSearchDesc = when {
             smartSearchChecking -> stringResource(R.string.smart_search_checking)
-            smartSearchInstalled -> stringResource(R.string.smart_search_desc)
-            else -> stringResource(R.string.smart_search_missing_extension_hint)
+            !smartSearchInstalled -> stringResource(R.string.smart_search_missing_extension_hint)
+            !smartSearchCanUse && smartSearchMinRole >= com.example.data.UserRoles.ADMIN ->
+                stringResource(R.string.smart_search_admin_required_hint)
+            !smartSearchCanUse -> stringResource(R.string.smart_search_permission_denied_hint)
+            else -> stringResource(R.string.smart_search_desc)
         }
         TvSettingsToggleRow(
             title = stringResource(R.string.smart_search_title),
             description = smartSearchDesc,
             checked = smartSearchEnabled,
             enabled = canToggleSmartSearch,
-            isErrorDescription = !smartSearchChecking && !smartSearchInstalled,
+            isErrorDescription = !smartSearchChecking && !smartSearchAllowed,
             rowTestTag = "settings_smart_search_row",
             switchTestTag = "settings_smart_search_switch",
             trailingAction = {

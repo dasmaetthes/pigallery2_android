@@ -777,4 +777,459 @@ class XmpEditorExtensionTest {
         composeRule.onNodeWithTag("face_review_load_more_unknown_button").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000) { requestedLimits.contains("1000") }
     }
+
+    @Test
+    fun `face review tab appears only when pending faces exist, hides on zero, and persons 3-dot menu omits face review`() {
+        prefs.isLoggedIn = true
+        prefs.serverUrl = ""
+        prefs.xmpEditorExtensionChecked = true
+        prefs.xmpEditorExtensionInstalled = true
+        prefs.xmpEditorCanEdit = true
+        prefs.xmpEditorFaceRecognitionEnabled = true
+
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        vm.setActiveTab(com.example.ui.ActiveTab.PERSONS)
+
+        composeRule.setContent {
+            androidx.compose.material3.MaterialTheme {
+                com.example.ui.GalleryScreen(viewModel = vm)
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Hidden when pending count is 0
+        composeRule.onNodeWithTag("nav_tab_persons").assertIsDisplayed()
+        composeRule.onNodeWithTag("nav_tab_face_review").assertDoesNotExist()
+
+        // Persons 3-dot overflow menu no longer includes Face Review entry
+        composeRule.onNodeWithTag("more_options_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("menu_face_review").assertDoesNotExist()
+
+        // When pending faces exist, the Face Review tab appears right next to Persons
+        vm.updateFaceReviewPendingCount(4)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_tab_face_review").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(com.example.ui.ActiveTab.FACE_REVIEW, vm.activeTab.value)
+        composeRule.onNodeWithTag("face_review_tab_content").assertIsDisplayed()
+
+        // Dropping pending count back to 0 hides the tab and returns to Persons
+        vm.updateFaceReviewPendingCount(0)
+        composeRule.waitForIdle()
+        assertEquals(com.example.ui.ActiveTab.PERSONS, vm.activeTab.value)
+        composeRule.onNodeWithTag("nav_tab_face_review").assertDoesNotExist()
+    }
+
+    @Test
+    fun `face review tab stays hidden on Android TV even when pending faces exist`() {
+        prefs.isLoggedIn = true
+        prefs.serverUrl = ""
+        prefs.xmpEditorExtensionChecked = true
+        prefs.xmpEditorExtensionInstalled = true
+        prefs.xmpEditorCanEdit = true
+        prefs.xmpEditorFaceRecognitionEnabled = true
+
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        vm.updateFaceReviewPendingCount(7)
+
+        composeRule.setContent {
+            androidx.compose.runtime.CompositionLocalProvider(
+                com.example.util.LocalIsAndroidTv provides true
+            ) {
+                androidx.compose.material3.MaterialTheme {
+                    com.example.ui.GalleryScreen(viewModel = vm)
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("nav_tab_face_review").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "de")
+    fun `german labels use Gesichter pruefen and Auswahl aufheben`() {
+        val res = ApplicationProvider.getApplicationContext<Context>().resources
+        assertEquals("Gesichter prüfen", res.getString(R.string.face_review_title))
+        assertEquals("Gesichter prüfen", res.getString(R.string.face_check_title))
+        assertEquals("Auswahl aufheben", res.getString(R.string.face_review_clear_selection))
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp")
+    fun `face review detail aligns batch buttons in one row, aligns card badges, and provides 3 per-card icon actions`() {
+        prefs.serverUrl = "https://gallery.example.org"
+        prefs.xmpEditorBasePath = "/pgapi/extension"
+        prefs.csrfToken = "test-csrf-token"
+        prefs.xmpEditorExtensionChecked = true
+        prefs.xmpEditorExtensionInstalled = true
+        prefs.xmpEditorCanEdit = true
+
+        val decideBodies = mutableListOf<String>()
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        vm.api.client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val (code, body) = when (req.url.encodedPath) {
+                    "/pgapi/extension/xmp/faces-review" -> 200 to """
+                        {
+                          "error": null,
+                          "result": {
+                            "enabled": true,
+                            "status": "ready",
+                            "totalPending": 1,
+                            "totalMatchedPending": 1,
+                            "totalUnknownPending": 0,
+                            "knownPeople": [
+                              {"name": "Dasha", "count": 12},
+                              {"name": "Anna", "count": 8}
+                            ],
+                            "people": [
+                              {
+                                "name": "Dasha",
+                                "pendingCount": 1,
+                                "photoCount": 1,
+                                "confirmedCount": 12,
+                                "items": [
+                                  {
+                                    "id": "p1",
+                                    "relativePath": "Dasha/photo1.jpg",
+                                    "x": 0.5,
+                                    "y": 0.5,
+                                    "w": 0.25,
+                                    "h": 0.25,
+                                    "suggestedName": "Dasha",
+                                    "confidence": 0.64
+                                  }
+                                ]
+                              }
+                            ],
+                            "unknownClusters": [],
+                            "unknownSingles": []
+                          }
+                        }
+                    """.trimIndent()
+                    "/pgapi/extension/xmp/faces-review/decide" -> {
+                        val buffer = okio.Buffer()
+                        req.body?.writeTo(buffer)
+                        decideBodies.add(buffer.readUtf8())
+                        200 to """{"error": null, "result": {"confirmed": 1, "dismissed": 0, "failed": 0}}"""
+                    }
+                    else -> 404 to """{"error":{"code":404,"message":"Not found"},"result":null}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(code)
+                    .message(if (code == 200) "OK" else "Not Found")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        // Thumbnail preview URL omits minSize so full-photo toggle uses fast cached thumbnail
+        val fastUrl = vm.getXmpPreviewUrl("Dasha/photo1.jpg")
+        assertFalse("Preview URL should use fast thumbnail without minSize", fastUrl.contains("minSize="))
+
+        composeRule.setContent {
+            androidx.compose.material3.MaterialTheme {
+                com.example.ui.FaceReviewTabContent(viewModel = vm)
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            runCatching {
+                composeRule.onNodeWithTag("face_review_person_card_Dasha").assertIsDisplayed()
+                true
+            }.getOrDefault(false)
+        }
+
+        // Open Dasha's person detail view
+        composeRule.onNodeWithTag("face_review_person_card_Dasha").performClick()
+        composeRule.waitForIdle()
+
+        // 1. All 3 batch buttons align on the exact same horizontal row
+        val confirmBounds = composeRule.onNodeWithTag("face_review_confirm_button")
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val otherBounds = composeRule.onNodeWithTag("face_review_other_person_toggle")
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val dismissBounds = composeRule.onNodeWithTag("face_review_dismiss_button")
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertEquals(confirmBounds.center.y, otherBounds.center.y, 4f)
+        assertEquals(confirmBounds.center.y, dismissBounds.center.y, 4f)
+
+        // 2. Selected checkmark, confidence %, and full/face toggle share the same vertical center
+        val selBounds = composeRule.onNodeWithTag("face_review_selected_badge_p1", useUnmergedTree = true)
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val confBounds = composeRule.onNodeWithTag("face_review_confidence_p1", useUnmergedTree = true)
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val toggleBounds = composeRule.onNodeWithTag("face_review_toggle_full_p1", useUnmergedTree = true)
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertEquals(selBounds.center.y, confBounds.center.y, 4f)
+        assertEquals(selBounds.center.y, toggleBounds.center.y, 4f)
+
+        // 3. Per-card 3-icon row has Accept, Other person, Reject all aligned on one row
+        val cardConfirm = composeRule.onNodeWithTag("face_review_card_confirm_p1", useUnmergedTree = true)
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val cardOther = composeRule.onNodeWithTag("face_review_card_other_person_p1", useUnmergedTree = true)
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val cardDismiss = composeRule.onNodeWithTag("face_review_card_dismiss_p1", useUnmergedTree = true)
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertEquals(cardConfirm.center.y, cardOther.center.y, 4f)
+        assertEquals(cardConfirm.center.y, cardDismiss.center.y, 4f)
+
+        // Tapping per-card Other person icon opens the single-face assign dialog and submits decision
+        composeRule.onNodeWithTag("face_review_card_other_person_p1", useUnmergedTree = true).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("face_review_single_assign_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("face_review_single_assign_input").performTextInput("Anna")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("face_review_single_assign_confirm_button").performClick()
+
+        composeRule.waitUntil(timeoutMillis = 5_000) { decideBodies.isNotEmpty() }
+        assertTrue(decideBodies.first().contains("\"name\":\"Anna\""))
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp")
+    fun `xmp metadata editor hides conflict warning, aligns 3 face buttons in one row, and keeps save button reachable`() {
+        prefs.serverUrl = "https://gallery.example.org"
+        prefs.xmpEditorBasePath = "/pgapi/extension"
+        prefs.csrfToken = "test-csrf-token"
+        prefs.xmpEditorExtensionChecked = true
+        prefs.xmpEditorExtensionInstalled = true
+        prefs.xmpEditorCanEdit = true
+        prefs.xmpEditorFaceRecognitionEnabled = true
+
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        vm.api.client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val (code, body) = when {
+                    req.url.encodedPath.startsWith("/pgapi/extension/xmp/photo") -> 200 to """
+                        {
+                          "error": null,
+                          "result": {
+                            "relativePath": "Wedding/002.jpg",
+                            "delimiter": "|",
+                            "tags": ["Dasha", "Matthias", "2018"],
+                            "folderTags": [],
+                            "rating": 4,
+                            "conflictStatus": "conflict",
+                            "faces": {
+                              "enabled": true,
+                              "regions": [
+                                {"name": "Dasha", "x": 0.42, "y": 0.34, "w": 0.14, "h": 0.18, "unsaved": false},
+                                {"name": "Matthias", "x": 0.56, "y": 0.25, "w": 0.14, "h": 0.18, "unsaved": false}
+                              ],
+                              "suggestions": []
+                            }
+                          }
+                        }
+                    """.trimIndent()
+                    req.url.encodedPath == "/pgapi/extension/xmp/taxonomy" -> 200 to """
+                        {"error": null, "result": {"delimiter": "|", "allTags": ["2018", "Dasha", "Matthias"], "counts": {}, "lastFive": ["2026", "2018"]}}
+                    """.trimIndent()
+                    req.url.encodedPath == "/pgapi/extension/xmp/faces-people" -> 200 to """
+                        {"error": null, "result": {"people": [{"name": "Dasha", "count": 10}, {"name": "Matthias", "count": 10}]}}
+                    """.trimIndent()
+                    else -> 404 to """{"error":{"code":404,"message":"Not found"},"result":null}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(code)
+                    .message(if (code == 200) "OK" else "Not Found")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val media = ApiMedia(
+            id = 42,
+            name = "2018_05_09_hochzeit_kopenhagen_002.jpg",
+            metadata = ApiMediaMetadata(),
+            parentPath = "Wedding"
+        )
+
+        composeRule.setContent {
+            androidx.compose.material3.MaterialTheme {
+                com.example.ui.XmpMetadataEditorDialog(
+                    media = media,
+                    viewModel = vm,
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            runCatching {
+                composeRule.onNodeWithTag("xmp_faces_toolbar_row").assertIsDisplayed()
+                true
+            }.getOrDefault(false)
+        }
+
+        // Conflict warning must be completely absent even when API reports conflictStatus = "conflict"
+        composeRule.onNodeWithTag("xmp_conflict_warning").assertDoesNotExist()
+
+        // All 3 face action buttons share a single horizontal row
+        val toggleBounds = composeRule.onNodeWithTag("xmp_faces_toggle_boxes_button")
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val addBounds = composeRule.onNodeWithTag("xmp_faces_add_button")
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val rescanBounds = composeRule.onNodeWithTag("xmp_faces_rescan_button")
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertEquals(toggleBounds.center.y, addBounds.center.y, 4f)
+        assertEquals(toggleBounds.center.y, rescanBounds.center.y, 4f)
+
+        // Face person pills & bottom Save button remain reachable without getting clipped
+        composeRule.onNodeWithTag("xmp_face_pill_region_0").assertIsDisplayed()
+        composeRule.onNodeWithTag("xmp_face_pill_region_1").assertIsDisplayed()
+        composeRule.onNodeWithTag("xmp_editor_save_button").assertIsDisplayed().assertIsEnabled()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp")
+    fun `batch metadata editor renders common and partial tags distinctly and applies partial tag on tap`() {
+        prefs.serverUrl = "https://gallery.example.org"
+        prefs.xmpEditorBasePath = "/pgapi/extension"
+        prefs.csrfToken = "test-csrf-token"
+
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        val selected = listOf(
+            ApiMedia(
+                id = 1,
+                name = "sunset.jpg",
+                metadata = ApiMediaMetadata(keywords = listOf("Vacation", "Beach")),
+                parentPath = "Trip"
+            ),
+            ApiMedia(
+                id = 2,
+                name = "mountain.jpg",
+                metadata = ApiMediaMetadata(keywords = listOf("Vacation", "Alps")),
+                parentPath = "Trip"
+            )
+        )
+
+        composeRule.setContent {
+            androidx.compose.material3.MaterialTheme {
+                BatchXmpMetadataEditorDialog(
+                    initialMedia = selected,
+                    viewModel = vm,
+                    onDismiss = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Common tag (on 2/2 images) renders as solid common tag; partial tags (1/2) render as partial
+        composeRule.onNodeWithTag("batch_tag_common_Vacation").assertIsDisplayed()
+        composeRule.onNodeWithTag("batch_tag_partial_Beach").assertIsDisplayed()
+        composeRule.onNodeWithTag("batch_tag_partial_Alps").assertIsDisplayed()
+        composeRule.onNodeWithTag("batch_xmp_partial_hint").assertIsDisplayed()
+
+        // Save starts disabled until user changes something
+        composeRule.onNodeWithTag("batch_xmp_save_button").assertIsDisplayed().assertIsNotEnabled()
+
+        // Tapping partial tag "Beach" promotes it to apply to all images (becomes common & enables Save)
+        composeRule.onNodeWithTag("batch_tag_partial_Beach").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("batch_tag_common_Beach").assertIsDisplayed()
+        composeRule.onNodeWithTag("batch_tag_partial_Beach").assertDoesNotExist()
+        composeRule.onNodeWithTag("batch_xmp_save_button").assertIsEnabled()
+
+        // Tapping partial remove on "Alps" removes it and keeps Save enabled
+        composeRule.onNodeWithTag("batch_tag_partial_remove_Alps").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("batch_tag_partial_Alps").assertDoesNotExist()
+        composeRule.onNodeWithTag("batch_xmp_save_button").assertIsEnabled()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp")
+    fun `batch metadata editor allows clearing rating from KEEP state and prunes stale addTags on item removal`() {
+        prefs.serverUrl = "https://gallery.example.org"
+        prefs.xmpEditorBasePath = "/pgapi/extension"
+        prefs.csrfToken = "test-csrf-token"
+
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        val selected = listOf(
+            ApiMedia(
+                id = 1,
+                name = "sunset.jpg",
+                metadata = ApiMediaMetadata(keywords = listOf("Vacation", "Beach")),
+                parentPath = "Trip"
+            ),
+            ApiMedia(
+                id = 2,
+                name = "mountain.jpg",
+                metadata = ApiMediaMetadata(keywords = listOf("Vacation", "Alps")),
+                parentPath = "Trip"
+            )
+        )
+
+        composeRule.setContent {
+            androidx.compose.material3.MaterialTheme {
+                BatchXmpMetadataEditorDialog(
+                    initialMedia = selected,
+                    viewModel = vm,
+                    onDismiss = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Promote partial tag "Alps" so addTags = ["Alps"], enabling Save
+        composeRule.onNodeWithTag("batch_tag_partial_Alps").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("batch_xmp_save_button").assertIsEnabled()
+
+        // Removing sunset.jpg leaves only mountain.jpg which already has "Alps", pruning stale addTags -> Save disabled again
+        composeRule.onNodeWithTag("batch_xmp_remove_sunset.jpg").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("batch_xmp_save_button").assertIsNotEnabled()
+
+        // Clear rating button is directly reachable from KEEP state and enables Save
+        composeRule.onNodeWithTag("xmp_rating_clear_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("batch_xmp_save_button").assertIsEnabled()
+    }
+
+    @Test
+    fun `face coordinate parsing and box adjustment safely sanitize NaN and non-finite inputs`() {
+        val faces = XmpEditorHelper.parsePhotoFaces(
+            mapOf(
+                "enabled" to true,
+                "regions" to listOf(
+                    mapOf("name" to "BadNaN", "x" to Double.NaN, "y" to 0.5, "w" to 0.2, "h" to 0.2),
+                    mapOf("name" to "Valid", "x" to 1.4, "y" to -0.2, "w" to 0.25, "h" to 0.3)
+                ),
+                "suggestions" to listOf(
+                    mapOf("id" to "sBad", "x" to 0.5, "y" to Double.POSITIVE_INFINITY, "w" to 0.2, "h" to 0.2),
+                    mapOf("id" to "sOk", "x" to 0.4, "y" to 0.5, "w" to 0.2, "h" to 0.2, "confidence" to Double.NaN)
+                )
+            )
+        )
+        assertEquals(1, faces.regions.size)
+        assertEquals("Valid", faces.regions.first().name)
+        assertEquals(1f, faces.regions.first().x, 0.001f)
+        assertEquals(0f, faces.regions.first().y, 0.001f)
+        assertEquals(1, faces.suggestions.size)
+        assertEquals("sOk", faces.suggestions.first().id)
+        assertEquals(0f, faces.suggestions.first().confidence, 0.001f)
+
+        val adjusted = XmpEditorHelper.adjustFaceBox(
+            x = Float.NaN,
+            y = 0.5f,
+            w = 0.2f,
+            h = Float.POSITIVE_INFINITY,
+            mode = "move",
+            dxNorm = Float.NaN,
+            dyNorm = 0.1f
+        )
+        assertTrue(adjusted.x.isFinite() && adjusted.y.isFinite())
+        assertTrue(adjusted.w.isFinite() && adjusted.h.isFinite())
+        assertFalse(XmpEditorHelper.isSameFaceBox(Float.NaN, 0.5f, 0.2f, 0.2f, 0.5f, 0.5f, 0.2f, 0.2f))
+    }
 }

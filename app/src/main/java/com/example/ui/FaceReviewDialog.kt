@@ -4,12 +4,13 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -20,15 +21,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.data.*
@@ -44,13 +46,44 @@ private sealed class FaceReviewRoute {
 }
 
 /**
- * Face Check / Face Review screen matching PiGallery2XMPEditor (`face-review-page.js`).
- * Opened from the Persons view 3-dot menu when PiGallery2XMPEditor is enabled and permitted.
+ * Face Check / Face Review tab screen matching PiGallery2XMPEditor (`face-review-page.js`).
+ * Displayed as a dedicated tab next to Persons whenever there are pending faces to check.
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun FaceReviewTabContent(
+    viewModel: GalleryViewModel,
+    onChangesMade: () -> Unit = {}
+) {
+    FaceReviewContent(
+        viewModel = viewModel,
+        isEmbeddedTab = true,
+        onChangesMade = onChangesMade,
+        onDismiss = {}
+    )
+}
+
+/**
+ * Full-screen dialog wrapper around [FaceReviewContent] (kept for standalone invocation and tests).
+ */
 @Composable
 fun FaceReviewDialog(
     viewModel: GalleryViewModel,
+    onDismiss: (madeChanges: Boolean) -> Unit
+) {
+    FaceReviewContent(
+        viewModel = viewModel,
+        isEmbeddedTab = false,
+        onChangesMade = {},
+        onDismiss = onDismiss
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun FaceReviewContent(
+    viewModel: GalleryViewModel,
+    isEmbeddedTab: Boolean,
+    onChangesMade: () -> Unit,
     onDismiss: (madeChanges: Boolean) -> Unit
 ) {
     val context = LocalContext.current
@@ -72,6 +105,8 @@ fun FaceReviewDialog(
     var showOtherPersonBar by remember { mutableStateOf(false) }
     var showRestoreMenu by remember { mutableStateOf(false) }
     var pendingRestoreMode by remember { mutableStateOf<String?>(null) }
+    var singleAssignItem by remember { mutableStateOf<XmpFaceReviewItem?>(null) }
+    var singleAssignInput by remember { mutableStateOf("") }
     var unknownLimit by remember { mutableStateOf(500) }
     var personSearchQuery by remember { mutableStateOf("") }
     var madeChanges by remember { mutableStateOf(false) }
@@ -219,6 +254,7 @@ fun FaceReviewDialog(
         val removedUnknown = (prevLoadedUnknown - nextLoadedUnknown).coerceAtLeast(0)
         val nextTotalUnknown = maxOf(nextLoadedUnknown, current.totalUnknownPending - removedUnknown)
 
+        val nextTotalPending = totalMatched + nextTotalUnknown
         overview = current.copy(
             people = updatedPeople,
             unknownClusters = updatedClusters,
@@ -226,8 +262,9 @@ fun FaceReviewDialog(
             totalMatchedPending = totalMatched,
             totalUnknownPending = nextTotalUnknown,
             loadedUnknownPending = nextLoadedUnknown,
-            totalPending = totalMatched + nextTotalUnknown
+            totalPending = nextTotalPending
         )
+        viewModel.updateFaceReviewPendingCount(nextTotalPending)
         selectedIds = selectedIds - decidedIdSet
         val activeStillHasItems = when (val r = route) {
             FaceReviewRoute.Overview -> true
@@ -257,6 +294,7 @@ fun FaceReviewDialog(
                 .onSuccess { res ->
                     isBusy = false
                     madeChanges = true
+                    onChangesMade()
                     applyOptimisticRemoval(items)
                     showToast(
                         context.getString(R.string.face_review_decided_summary, res.confirmed, res.dismissed),
@@ -276,31 +314,24 @@ fun FaceReviewDialog(
     fun handleBack() {
         if (route != FaceReviewRoute.Overview) {
             openRoute(FaceReviewRoute.Overview)
-        } else {
+        } else if (!isEmbeddedTab) {
             onDismiss(madeChanges)
         }
     }
 
-    Dialog(
-        onDismissRequest = { handleBack() },
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            dismissOnBackPress = false,
-            dismissOnClickOutside = false
-        )
-    ) {
-        BackHandler { handleBack() }
+    val bodyContent: @Composable () -> Unit = {
+        BackHandler(enabled = !isEmbeddedTab || route != FaceReviewRoute.Overview) { handleBack() }
 
         Surface(
             modifier = Modifier
                 .fillMaxSize()
-                .testTag("face_review_dialog"),
+                .testTag(if (isEmbeddedTab) "face_review_tab_content" else "face_review_dialog"),
             color = MaterialTheme.colorScheme.surface
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .then(if (isEmbeddedTab) Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing))
             ) {
                 val data = overview
                 val subtitle = when {
@@ -314,6 +345,7 @@ fun FaceReviewDialog(
                 }
 
                 TopAppBar(
+                    windowInsets = if (isEmbeddedTab) WindowInsets(0, 0, 0, 0) else TopAppBarDefaults.windowInsets,
                     title = {
                         Column {
                             Text(
@@ -335,18 +367,20 @@ fun FaceReviewDialog(
                         }
                     },
                     navigationIcon = {
-                        IconButton(
-                            onClick = { handleBack() },
-                            modifier = Modifier.testTag("face_review_nav_button")
-                        ) {
-                            Icon(
-                                imageVector = if (route == FaceReviewRoute.Overview) Icons.Default.Close
-                                else Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = stringResource(
-                                    if (route == FaceReviewRoute.Overview) R.string.cancel
-                                    else R.string.face_review_overview
+                        if (!isEmbeddedTab || route != FaceReviewRoute.Overview) {
+                            IconButton(
+                                onClick = { handleBack() },
+                                modifier = Modifier.testTag("face_review_nav_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (route == FaceReviewRoute.Overview) Icons.Default.Close
+                                    else Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = stringResource(
+                                        if (route == FaceReviewRoute.Overview) R.string.cancel
+                                        else R.string.face_review_overview
+                                    )
                                 )
-                            )
+                            }
                         }
                     },
                     actions = {
@@ -664,6 +698,10 @@ fun FaceReviewDialog(
                                 onQuickConfirmSingle = { item ->
                                     submitDecisions(listOf(item), "confirm", activePersonName ?: item.suggestedName)
                                 },
+                                onQuickAssignOtherSingle = { item ->
+                                    singleAssignItem = item
+                                    singleAssignInput = ""
+                                },
                                 onQuickDismissSingle = { item ->
                                     submitDecisions(listOf(item), "dismiss", null)
                                 }
@@ -749,6 +787,113 @@ fun FaceReviewDialog(
                     modifier = Modifier.testTag("face_review_restore_confirm_dialog")
                 )
             }
+
+            val assignTarget = singleAssignItem
+            if (assignTarget != null) {
+                val newPersonTemplate = stringResource(R.string.xmp_face_new_person)
+                val knownPeopleList = overview?.knownPeople.orEmpty()
+                val singlePersonOptions = remember(singleAssignInput, knownPeopleList) {
+                    buildPersonAutocompleteOptions(
+                        query = singleAssignInput,
+                        people = knownPeopleList,
+                        createNewLabel = { String.format(newPersonTemplate, it) }
+                    )
+                }
+                AlertDialog(
+                    onDismissRequest = {
+                        singleAssignItem = null
+                        singleAssignInput = ""
+                    },
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Default.PersonSearch,
+                            contentDescription = null
+                        )
+                    },
+                    title = {
+                        Text(stringResource(R.string.face_review_other_person))
+                    },
+                    text = {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = assignTarget.fileName,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            XmpAutocompleteField(
+                                query = singleAssignInput,
+                                onQueryChange = { singleAssignInput = it },
+                                options = singlePersonOptions,
+                                onSelect = { opt ->
+                                    singleAssignItem = null
+                                    singleAssignInput = ""
+                                    submitDecisions(listOf(assignTarget), "confirm", opt.value)
+                                },
+                                placeholder = stringResource(R.string.xmp_face_person_placeholder),
+                                inputTestTag = "face_review_single_assign_input",
+                                enabled = !isBusy,
+                                onSubmitRaw = {
+                                    val trimmed = singleAssignInput.trim()
+                                    if (trimmed.isNotEmpty()) {
+                                        singleAssignItem = null
+                                        singleAssignInput = ""
+                                        submitDecisions(listOf(assignTarget), "confirm", trimmed)
+                                    }
+                                }
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                val trimmed = singleAssignInput.trim()
+                                if (trimmed.isNotEmpty()) {
+                                    singleAssignItem = null
+                                    singleAssignInput = ""
+                                    submitDecisions(listOf(assignTarget), "confirm", trimmed)
+                                }
+                            },
+                            enabled = !isBusy && singleAssignInput.isNotBlank(),
+                            modifier = Modifier.testTag("face_review_single_assign_confirm_button")
+                        ) {
+                            Text(stringResource(R.string.face_review_assign_confirm))
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(
+                            onClick = {
+                                singleAssignItem = null
+                                singleAssignInput = ""
+                            },
+                            modifier = Modifier.testTag("face_review_single_assign_cancel_button")
+                        ) {
+                            Text(stringResource(R.string.cancel))
+                        }
+                    },
+                    properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp)
+                        .widthIn(max = 420.dp)
+                        .testTag("face_review_single_assign_dialog")
+                )
+            }
+        }
+    }
+
+    if (isEmbeddedTab) {
+        bodyContent()
+    } else {
+        FullScreenModalDialog(
+            onDismissRequest = { handleBack() },
+            dismissOnBackPress = false
+        ) {
+            bodyContent()
         }
     }
 }
@@ -848,7 +993,7 @@ private fun FaceReviewOverviewContent(
                     )
                 }
             } else {
-                items(filteredPeople, key = { "person_${it.name}" }) { person ->
+                itemsIndexed(filteredPeople, key = { idx, person -> "person_${person.name}#$idx" }) { _, person ->
                     val sample = person.items.firstOrNull()
                     Card(
                         onClick = { onOpenPerson(person.name) },
@@ -950,7 +1095,7 @@ private fun FaceReviewOverviewContent(
                 }
             }
 
-            items(overview.unknownClusters, key = { "cluster_${it.clusterId}" }) { cluster ->
+            itemsIndexed(overview.unknownClusters, key = { idx, cluster -> "cluster_${cluster.clusterId}#$idx" }) { _, cluster ->
                 Card(
                     onClick = { onOpenCluster(cluster.clusterId) },
                     shape = RoundedCornerShape(16.dp),
@@ -1175,6 +1320,7 @@ private fun FaceReviewDetailContent(
     onAssignSelectedToPerson: (String) -> Unit,
     onDismissSelected: () -> Unit,
     onQuickConfirmSingle: (XmpFaceReviewItem) -> Unit,
+    onQuickAssignOtherSingle: (XmpFaceReviewItem) -> Unit,
     onQuickDismissSingle: (XmpFaceReviewItem) -> Unit
 ) {
     val selectedCount = items.count { selectedIds.contains(it.id) }
@@ -1197,12 +1343,12 @@ private fun FaceReviewDetailContent(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
@@ -1216,47 +1362,104 @@ private fun FaceReviewDetailContent(
                         Text(
                             text = stringResource(R.string.face_review_selected_counter, selectedCount, items.size),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(onClick = onSelectAll, enabled = !isBusy) {
-                            Text(stringResource(R.string.face_review_select_all))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            onClick = onSelectAll,
+                            enabled = !isBusy,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.face_review_select_all),
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
-                        TextButton(onClick = onClearSelection, enabled = !isBusy && selectedCount > 0) {
-                            Text(stringResource(R.string.face_review_clear_selection))
+                        TextButton(
+                            onClick = onClearSelection,
+                            enabled = !isBusy && selectedCount > 0,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.face_review_clear_selection),
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                     }
                 }
 
                 if (isPersonMode) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("face_review_batch_actions_row"),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Button(
                             onClick = onConfirmSelected,
                             enabled = !isBusy && selectedCount > 0,
-                            modifier = Modifier.testTag("face_review_confirm_button")
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("face_review_confirm_button")
                         ) {
-                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp)
+                            )
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text(stringResource(R.string.face_review_confirm))
+                            Text(
+                                text = stringResource(R.string.face_review_confirm),
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                         FilledTonalButton(
                             onClick = onToggleOtherPersonBar,
                             enabled = !isBusy && selectedCount > 0,
-                            modifier = Modifier.testTag("face_review_other_person_toggle")
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .weight(1.15f)
+                                .testTag("face_review_other_person_toggle")
                         ) {
-                            Text(stringResource(R.string.face_review_other_person))
+                            Text(
+                                text = stringResource(R.string.face_review_other_person),
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                         OutlinedButton(
                             onClick = onDismissSelected,
                             enabled = !isBusy && selectedCount > 0,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                            modifier = Modifier.testTag("face_review_dismiss_button")
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("face_review_dismiss_button")
                         ) {
-                            Text(stringResource(R.string.face_review_dismiss))
+                            Text(
+                                text = stringResource(R.string.face_review_dismiss),
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
 
@@ -1332,11 +1535,11 @@ private fun FaceReviewDetailContent(
                 .fillMaxWidth()
                 .testTag("face_review_detail_grid")
         ) {
-            items(items, key = { it.id }) { item ->
+            itemsIndexed(items, key = { idx, item -> "${item.id}#$idx" }) { _, item ->
                 val isSelected = selectedIds.contains(item.id)
                 val showFull = fullPhotoItemIds.contains(item.id)
-                val previewUrl = remember(item.relativePath, showFull) {
-                    viewModel.getXmpPreviewUrl(item.relativePath, minSize = if (showFull) 960 else null)
+                val previewUrl = remember(item.relativePath) {
+                    viewModel.getXmpPreviewUrl(item.relativePath)
                 }
 
                 Card(
@@ -1370,13 +1573,28 @@ private fun FaceReviewDetailContent(
                                 modifier = Modifier.fillMaxSize()
                             )
 
-                            // Top-start selection indicator + confidence
+                            // Subtle top scrim so aligned overlay controls stay legible on bright photos
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(Color.Black.copy(alpha = 0.36f), Color.Transparent)
+                                        )
+                                    )
+                            )
+
+                            // Unified top bar: selected checkmark, confidence %, and full/face toggle share one horizontal axis
                             Row(
                                 modifier = Modifier
                                     .align(Alignment.TopStart)
-                                    .padding(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 6.dp)
+                                    .testTag("face_review_card_top_bar_${item.id}"),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Box(
                                     modifier = Modifier
@@ -1384,8 +1602,16 @@ private fun FaceReviewDetailContent(
                                         .clip(CircleShape)
                                         .background(
                                             if (isSelected) MaterialTheme.colorScheme.primary
-                                            else Color.Black.copy(alpha = 0.5f)
-                                        ),
+                                            else Color.Black.copy(alpha = 0.52f)
+                                        )
+                                        .then(
+                                            if (!isSelected) {
+                                                Modifier.border(1.dp, Color.White.copy(alpha = 0.65f), CircleShape)
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
+                                        .testTag("face_review_selected_badge_${item.id}"),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (isSelected) {
@@ -1393,44 +1619,70 @@ private fun FaceReviewDetailContent(
                                             imageVector = Icons.Default.Check,
                                             contentDescription = null,
                                             tint = MaterialTheme.colorScheme.onPrimary,
-                                            modifier = Modifier.size(16.dp)
+                                            modifier = Modifier.size(15.dp)
                                         )
                                     }
                                 }
                                 if (isPersonMode && item.confidence > 0f) {
                                     Surface(
-                                        color = Color.Black.copy(alpha = 0.65f),
-                                        shape = RoundedCornerShape(999.dp)
+                                        color = Color.Black.copy(alpha = 0.68f),
+                                        shape = RoundedCornerShape(999.dp),
+                                        modifier = Modifier
+                                            .height(24.dp)
+                                            .testTag("face_review_confidence_${item.id}")
                                     ) {
-                                        Text(
-                                            text = "${(item.confidence * 100).roundToInt()}%",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color.White,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                        )
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier.padding(horizontal = 7.dp)
+                                        ) {
+                                            Text(
+                                                text = "${(item.confidence * 100).roundToInt()}%",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color.White,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
                                     }
                                 }
-                            }
-
-                            // Top-end Full photo / Face crop toggle
-                            Surface(
-                                color = Color.Black.copy(alpha = 0.68f),
-                                shape = RoundedCornerShape(999.dp),
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(6.dp)
-                                    .minimumInteractiveComponentSize()
-                                    .clickable { onToggleFullPhoto(item.id) }
-                                    .testTag("face_review_toggle_full_${item.id}")
-                            ) {
-                                Text(
-                                    text = stringResource(
-                                        if (showFull) R.string.face_review_face_crop else R.string.face_review_full_photo
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
+                                Box(
+                                    modifier = Modifier.weight(1f),
+                                    contentAlignment = Alignment.CenterEnd
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .clickable(
+                                                role = Role.Button,
+                                                onClick = { onToggleFullPhoto(item.id) }
+                                            )
+                                            .testTag("face_review_toggle_full_${item.id}"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Surface(
+                                            color = Color.Black.copy(alpha = 0.68f),
+                                            shape = RoundedCornerShape(999.dp),
+                                            modifier = Modifier.height(24.dp)
+                                        ) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier.padding(horizontal = 8.dp)
+                                            ) {
+                                                Text(
+                                                    text = stringResource(
+                                                        if (showFull) R.string.face_review_face_crop else R.string.face_review_full_photo
+                                                    ),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = Color.White,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             if (item.mediaType.equals("video", ignoreCase = true)) {
@@ -1452,7 +1704,7 @@ private fun FaceReviewDetailContent(
                         }
 
                         Column(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(top = 8.dp, bottom = 6.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Text(
@@ -1460,7 +1712,8 @@ private fun FaceReviewDetailContent(
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 10.dp)
                             )
                             if (item.folderName.isNotEmpty()) {
                                 Text(
@@ -1468,19 +1721,26 @@ private fun FaceReviewDetailContent(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 10.dp)
                                 )
                             }
                             if (isPersonMode) {
-                                Spacer(modifier = Modifier.height(4.dp))
+                                Spacer(modifier = Modifier.height(2.dp))
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 4.dp)
+                                        .testTag("face_review_card_actions_${item.id}"),
+                                    horizontalArrangement = Arrangement.SpaceEvenly,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     FilledTonalIconButton(
                                         onClick = { onQuickConfirmSingle(item) },
                                         enabled = !isBusy,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("face_review_card_confirm_${item.id}")
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Check,
@@ -1488,10 +1748,67 @@ private fun FaceReviewDetailContent(
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
+                                    FilledTonalIconButton(
+                                        onClick = { onQuickAssignOtherSingle(item) },
+                                        enabled = !isBusy,
+                                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("face_review_card_other_person_${item.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.PersonSearch,
+                                            contentDescription = stringResource(R.string.face_review_other_person),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                     OutlinedIconButton(
                                         onClick = { onQuickDismissSingle(item) },
                                         enabled = !isBusy,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("face_review_card_dismiss_${item.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = stringResource(R.string.face_review_dismiss),
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            } else {
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 4.dp)
+                                        .testTag("face_review_card_actions_${item.id}"),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    FilledTonalIconButton(
+                                        onClick = { onQuickAssignOtherSingle(item) },
+                                        enabled = !isBusy,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("face_review_card_other_person_${item.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.PersonSearch,
+                                            contentDescription = stringResource(R.string.face_review_other_person),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    OutlinedIconButton(
+                                        onClick = { onQuickDismissSingle(item) },
+                                        enabled = !isBusy,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("face_review_card_dismiss_${item.id}")
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Close,

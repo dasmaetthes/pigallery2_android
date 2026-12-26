@@ -1,14 +1,20 @@
 package com.example.ui
 
+import android.graphics.drawable.ColorDrawable
+import android.os.Build
+import android.view.ViewGroup
+import android.view.WindowManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
@@ -27,9 +33,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -37,6 +45,12 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
@@ -49,14 +63,71 @@ internal val XmpStarActiveColor = Color(0xFFF5A623)
 internal val XmpSuggestionAmberColor = Color(0xFFFFB300)
 internal val XmpUnsavedGreenColor = Color(0xFF2E7D32)
 
+/**
+ * Edge-to-edge full-screen Compose [Dialog] that forces `MATCH_PARENT` window bounds,
+ * `decorFitsSystemWindows = false`, transparent system bars, and keeps system bars visible
+ * even when opened over a full-screen immersive media viewer.
+ */
+@Composable
+internal fun FullScreenModalDialog(
+    onDismissRequest: () -> Unit,
+    dismissOnBackPress: Boolean = false,
+    content: @Composable () -> Unit
+) {
+    val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    Dialog(
+        onDismissRequest = onDismissRequest,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+            dismissOnBackPress = dismissOnBackPress,
+            dismissOnClickOutside = false
+        )
+    ) {
+        val view = LocalView.current
+        DisposableEffect(view, isLightSurface) {
+            val win = (view.parent as? DialogWindowProvider)?.window
+            if (win != null) {
+                try {
+                    WindowCompat.setDecorFitsSystemWindows(win, false)
+                    win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                    win.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
+                    win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                    @Suppress("DEPRECATION")
+                    win.statusBarColor = android.graphics.Color.TRANSPARENT
+                    @Suppress("DEPRECATION")
+                    win.navigationBarColor = android.graphics.Color.TRANSPARENT
+                    @Suppress("DEPRECATION")
+                    win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        win.attributes = win.attributes.apply {
+                            layoutInDisplayCutoutMode =
+                                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                        }
+                    }
+                    val controller = WindowInsetsControllerCompat(win, win.decorView)
+                    controller.show(WindowInsetsCompat.Type.systemBars())
+                    controller.isAppearanceLightStatusBars = isLightSurface
+                    controller.isAppearanceLightNavigationBars = isLightSurface
+                } catch (_: Exception) {
+                    // Ignore window customization errors on Robolectric or restricted devices
+                }
+            }
+            onDispose { }
+        }
+        content()
+    }
+}
+
 @Composable
 internal fun rememberAuthenticatedImageRequest(
     url: String,
     cookies: String,
-    cacheKey: String? = null
+    cacheKey: String? = null,
+    placeholderMemoryCacheKey: String? = null
 ): ImageRequest {
     val context = LocalContext.current
-    return remember(url, cookies, cacheKey) {
+    return remember(url, cookies, cacheKey, placeholderMemoryCacheKey) {
         ImageRequest.Builder(context)
             .data(url)
             .memoryCachePolicy(CachePolicy.ENABLED)
@@ -66,6 +137,9 @@ internal fun rememberAuthenticatedImageRequest(
                 if (!cacheKey.isNullOrBlank()) {
                     memoryCacheKey(cacheKey)
                     diskCacheKey(cacheKey)
+                }
+                if (!placeholderMemoryCacheKey.isNullOrBlank()) {
+                    placeholderMemoryCacheKey(placeholderMemoryCacheKey)
                 }
                 if (cookies.isNotEmpty()) {
                     setHeader("Cookie", cookies)
@@ -119,22 +193,27 @@ fun FaceCropThumbnail(
             } else null
         }
 
+        val safeFaceX = if (faceX.isFinite()) faceX.coerceIn(0f, 1f) else 0.5f
+        val safeFaceY = if (faceY.isFinite()) faceY.coerceIn(0f, 1f) else 0.5f
+        val safeFaceW = if (faceW.isFinite()) faceW.coerceIn(0.03f, 1f) else 0.2f
+        val safeFaceH = if (faceH.isFinite()) faceH.coerceIn(0.03f, 1f) else 0.2f
+        val safeFraction = if (fillFaceFraction.isFinite()) fillFaceFraction.coerceIn(0.1f, 0.95f) else 0.56f
+
         val imageModifier = if (!showFullPhoto && fitMetrics != null) {
             val dispW = fitMetrics[0]
             val dispH = fitMetrics[1]
-            val safeW = faceW.coerceIn(0.03f, 1f)
-            val safeH = faceH.coerceIn(0.03f, 1f)
-            val facePxW = safeW * dispW
-            val facePxH = safeH * dispH
+            val facePxW = safeFaceW * dispW
+            val facePxH = safeFaceH * dispH
             val coverMinScale = max(cw / max(dispW, 1f), ch / max(dispH, 1f))
-            val targetScale = min(cw / max(facePxW, 1f), ch / max(facePxH, 1f)) * fillFaceFraction
-            val scale = targetScale.coerceIn(coverMinScale, 8f)
-            val dxFromCenter = (faceX.coerceIn(0f, 1f) - 0.5f) * dispW
-            val dyFromCenter = (faceY.coerceIn(0f, 1f) - 0.5f) * dispH
+            val targetScale = min(cw / max(facePxW, 1f), ch / max(facePxH, 1f)) * safeFraction
+            val rawScale = targetScale.coerceIn(coverMinScale.coerceAtMost(8f), 8f)
+            val scale = if (rawScale.isFinite() && rawScale > 0f) rawScale else 1f
+            val dxFromCenter = (safeFaceX - 0.5f) * dispW
+            val dyFromCenter = (safeFaceY - 0.5f) * dispH
             val maxTx = max(0f, (dispW * scale - cw) / 2f)
             val maxTy = max(0f, (dispH * scale - ch) / 2f)
-            val tx = (-dxFromCenter * scale).coerceIn(-maxTx, maxTx)
-            val ty = (-dyFromCenter * scale).coerceIn(-maxTy, maxTy)
+            val tx = (-dxFromCenter * scale).takeIf { it.isFinite() }?.coerceIn(-maxTx, maxTx) ?: 0f
+            val ty = (-dyFromCenter * scale).takeIf { it.isFinite() }?.coerceIn(-maxTy, maxTy) ?: 0f
             Modifier
                 .fillMaxSize()
                 .graphicsLayer {
@@ -153,7 +232,7 @@ fun FaceCropThumbnail(
             contentScale = if (showFullPhoto || fitMetrics != null) ContentScale.Fit else ContentScale.Crop,
             onSuccess = { state ->
                 val size = state.painter.intrinsicSize
-                if (size.width > 0f && size.height > 0f) {
+                if (size.width.isFinite() && size.height.isFinite() && size.width > 0f && size.height > 0f) {
                     intrinsicSize = size
                 }
             },
@@ -166,10 +245,10 @@ fun FaceCropThumbnail(
             val ox = fitMetrics[2]
             val oy = fitMetrics[3]
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val bw = faceW.coerceIn(0.02f, 1f) * dispW
-                val bh = faceH.coerceIn(0.02f, 1f) * dispH
-                val left = (ox + (faceX - faceW / 2f) * dispW).coerceIn(ox, ox + dispW - bw)
-                val top = (oy + (faceY - faceH / 2f) * dispH).coerceIn(oy, oy + dispH - bh)
+                val bw = safeFaceW * dispW
+                val bh = safeFaceH * dispH
+                val left = (ox + (safeFaceX - safeFaceW / 2f) * dispW).coerceIn(ox, (ox + dispW - bw).coerceAtLeast(ox))
+                val top = (oy + (safeFaceY - safeFaceH / 2f) * dispH).coerceIn(oy, (oy + dispH - bh).coerceAtLeast(oy))
                 drawRect(
                     color = boxColor,
                     topLeft = Offset(left, top),
@@ -191,37 +270,50 @@ fun XmpStarRatingRow(
     modifier: Modifier = Modifier,
     isModified: Boolean = false,
     enabled: Boolean = true,
-    showClearButton: Boolean = true
+    showClearButton: Boolean = true,
+    forceShowClearButton: Boolean = false
 ) {
     Row(
         modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        for (star in 1..5) {
-            val active = star <= rating
-            IconButton(
-                onClick = {
-                    if (enabled) {
-                        onRatingChange(if (rating == star) 0 else star)
-                    }
-                },
-                enabled = enabled,
-                modifier = Modifier.testTag("xmp_star_$star")
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 4.dp)
             ) {
-                Icon(
-                    imageVector = if (active) Icons.Filled.Star else Icons.Outlined.StarOutline,
-                    contentDescription = "$star / 5",
-                    tint = when {
-                        !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
-                        active && isModified -> XmpUnsavedGreenColor
-                        active -> XmpStarActiveColor
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                    },
-                    modifier = Modifier.size(28.dp)
-                )
+                for (star in 1..5) {
+                    val active = star <= rating
+                    IconButton(
+                        onClick = {
+                            if (enabled) {
+                                onRatingChange(if (rating == star) 0 else star)
+                            }
+                        },
+                        enabled = enabled,
+                        modifier = Modifier.testTag("xmp_star_$star")
+                    ) {
+                        Icon(
+                            imageVector = if (active) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                            contentDescription = "$star / 5",
+                            tint = when {
+                                !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+                                active && isModified -> XmpUnsavedGreenColor
+                                active -> XmpStarActiveColor
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                            },
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
             }
         }
-        if (showClearButton && rating > 0 && enabled) {
+        if (showClearButton && (rating > 0 || forceShowClearButton) && enabled) {
             TextButton(
                 onClick = { onRatingChange(0) },
                 modifier = Modifier.testTag("xmp_rating_clear_button")
@@ -303,7 +395,12 @@ fun XmpAutocompleteField(
                     .fillMaxWidth()
                     .padding(top = 4.dp)
             ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 220.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
                     options.take(6).forEachIndexed { idx, opt ->
                         if (idx > 0) {
                             HorizontalDivider(
@@ -393,33 +490,24 @@ fun XmpTagPillsFlow(
             val containerColor = when {
                 isRemovalList -> MaterialTheme.colorScheme.errorContainer
                 isNew -> MaterialTheme.colorScheme.tertiaryContainer
-                else -> MaterialTheme.colorScheme.secondaryContainer
+                else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
             }
             val contentColor = when {
                 isRemovalList -> MaterialTheme.colorScheme.onErrorContainer
                 isNew -> MaterialTheme.colorScheme.onTertiaryContainer
-                else -> MaterialTheme.colorScheme.onSecondaryContainer
+                else -> MaterialTheme.colorScheme.onPrimaryContainer
             }
             InputChip(
                 selected = isNew || isRemovalList,
                 onClick = { onRemove(tag) },
+                shape = RoundedCornerShape(999.dp),
                 label = {
-                    Column {
-                        Text(
-                            text = leaf,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (fullHierarchy != leaf) {
-                            Text(
-                                text = fullHierarchy,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = contentColor.copy(alpha = 0.72f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
+                    Text(
+                        text = if (fullHierarchy != leaf) fullHierarchy else leaf,
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 },
                 trailingIcon = {
                     Icon(
@@ -428,6 +516,11 @@ fun XmpTagPillsFlow(
                         modifier = Modifier.size(16.dp)
                     )
                 },
+                border = BorderStroke(
+                    1.dp,
+                    if (isRemovalList) MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
+                    else MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                ),
                 colors = InputChipDefaults.inputChipColors(
                     containerColor = containerColor,
                     selectedContainerColor = containerColor,

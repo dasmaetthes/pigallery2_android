@@ -512,6 +512,7 @@ class PiGalleryApi(private val context: android.content.Context) {
 
     private val mapType = Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
     private val mapAdapter = moshi.adapter<Map<String, Any?>>(mapType)
+    private val anyAdapter = moshi.adapter(Any::class.java)
 
     @Volatile
     private var cachedShareServiceKey: Pair<OkHttpClient, String>? = null
@@ -1490,14 +1491,55 @@ class PiGalleryApi(private val context: android.content.Context) {
         }
     }
 
+    private fun parseJsonEnvelopePayload(bodyString: String): Any? {
+        if (bodyString.isBlank() || isHtmlResponse(bodyString)) return null
+        val parsed = try {
+            anyAdapter.fromJson(bodyString)
+        } catch (_: Exception) {
+            null
+        } ?: return null
+        if (parsed is Map<*, *>) {
+            if (parsed["error"] != null) return null
+            return parsed["result"] ?: parsed
+        }
+        return parsed
+    }
+
+    private fun parseAnyJsonSafe(rawJson: String): Any? {
+        if (rawJson.isBlank() || isHtmlResponse(rawJson)) return null
+        return try {
+            anyAdapter.fromJson(rawJson)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun resolveRoleConstraint(info: SmartSearchExtensionInfo): SmartSearchExtensionInfo {
+        if (!info.installed) {
+            return info.copy(canUse = false)
+        }
+        if (!info.canUse) {
+            return info
+        }
+        val currentRole = prefs.userRole
+        if (currentRole >= UserRoles.LIMITED_GUEST && info.minRole > currentRole) {
+            return info.copy(canUse = false)
+        }
+        return info
+    }
+
     /**
      * Checks whether the PiGallery2 Smart Search extension (`pigallery2-smart-search-extension`)
-     * is installed and enabled on the server.
+     * is installed and enabled on the server, working for both Admin and normal User roles.
      *
      * Checks in order:
      * 1. PiGallery2 4.0 `GET $apiPrefix/extension/ui-config` (role-filtered extension UI config).
-     * 2. PiGallery2 `/settings` extension list (when accessible).
-     * 3. Lightweight extension status probe (`GET $apiPrefix/extension/<extId>/status`).
+     * 2. PiGallery2 4.0 `index.html` (`GET /`) `ServerInject.UIExtensionConfigs`, `ConfigInject`,
+     *    and extension client `<script>` tags (available to normal Users as well as Admins).
+     * 3. Extension list endpoints (`$apiPrefix/extension/list`, `$apiPrefix/admin/extension/list`).
+     * 4. PiGallery2 `/settings` extension list (Admin-only on PiGallery2; HTTP 403 is ignored cleanly).
+     * 5. Lightweight extension status/health/capabilities probes.
+     * 6. Non-destructive Smart Search endpoint probes (for extensions without a `/status` route).
      *
      * Fail-closed: if not detected on the server, marks Smart Search as unavailable (`false`).
      */
@@ -1508,77 +1550,97 @@ class PiGalleryApi(private val context: android.content.Context) {
     ): SmartSearchExtensionInfo {
         val sanitizedUrl = ensureHttpUrl(serverUrl).trimEnd('/')
         if (sanitizedUrl.isEmpty()) {
-            return SmartSearchExtensionInfo(installed = false)
+            return SmartSearchExtensionInfo(installed = false, canUse = false)
+        }
+        val cleanPrefix = apiPrefix.trimEnd('/')
+
+        fun inspectConfigUrl(url: String): SmartSearchExtensionInfo? {
+            try {
+                val reqBuilder = Request.Builder().url(url).get()
+                if (cookies.isNotEmpty()) {
+                    reqBuilder.addHeader("Cookie", cookies)
+                }
+                client.newCall(reqBuilder.build()).execute().use { response ->
+                    if (response.isSuccessful) {
+                        val bodyString = response.body?.string().orEmpty()
+                        val payload = parseJsonEnvelopePayload(bodyString) ?: return null
+                        return SmartSearchExtensionHelper.inspectExtensionConfig(payload)
+                    }
+                }
+            } catch (_: Exception) {
+                // Fall through to next detection strategy
+            }
+            return null
         }
 
         // 1. Check PiGallery2 4.0 role-filtered UI extensions config
+        inspectConfigUrl("$sanitizedUrl$cleanPrefix/extension/ui-config")?.let { found ->
+            val resolved = resolveRoleConstraint(found)
+            persistSmartSearchExtensionInfo(resolved)
+            return resolved
+        }
+
+        // 2. Check index.html ServerInject (UIExtensionConfigs, ConfigInject, client scripts)
+        // Unlike /settings (Admin-only), ServerInject is served to regular User accounts too.
         try {
-            val uiConfigBuilder = Request.Builder()
-                .url("$sanitizedUrl$apiPrefix/extension/ui-config")
-                .get()
+            val htmlBuilder = Request.Builder().url("$sanitizedUrl/").get()
             if (cookies.isNotEmpty()) {
-                uiConfigBuilder.addHeader("Cookie", cookies)
+                htmlBuilder.addHeader("Cookie", cookies)
             }
-            client.newCall(uiConfigBuilder.build()).execute().use { response ->
+            client.newCall(htmlBuilder.build()).execute().use { response ->
                 if (response.isSuccessful) {
-                    val bodyString = response.body?.string().orEmpty()
-                    if (bodyString.isNotBlank() && !isHtmlResponse(bodyString)) {
-                        val parsed = try {
-                            mapAdapter.fromJson(bodyString)
-                        } catch (_: Exception) {
-                            null
-                        }
-                        if (parsed != null && parsed["error"] == null) {
-                            val candidate = parsed["result"] ?: parsed
-                            val info = SmartSearchExtensionHelper.inspectExtensionConfig(candidate)
+                    val htmlBody = response.body?.string().orEmpty()
+                    if (htmlBody.isNotBlank()) {
+                        val embeddedKeys = listOf("UIExtensionConfigs", "ConfigInject", "ServerInject")
+                        for (key in embeddedKeys) {
+                            val jsonSlice = SmartSearchExtensionHelper.extractBalancedJsonValue(htmlBody, key)
+                                ?: continue
+                            val parsed = parseAnyJsonSafe(jsonSlice) ?: continue
+                            val info = SmartSearchExtensionHelper.inspectExtensionConfig(parsed)
                             if (info != null) {
-                                persistSmartSearchExtensionInfo(info)
-                                return info
+                                val resolved = resolveRoleConstraint(info)
+                                persistSmartSearchExtensionInfo(resolved)
+                                return resolved
                             }
+                        }
+                        SmartSearchExtensionHelper.findSmartSearchInHtmlScripts(htmlBody)?.let { info ->
+                            val resolved = resolveRoleConstraint(info)
+                            persistSmartSearchExtensionInfo(resolved)
+                            return resolved
                         }
                     }
                 }
             }
         } catch (_: Exception) {
-            // Fall through to settings & direct status probe
+            // Fall through to list/settings & direct probes
         }
 
-        // 2. Check /settings (in case extension has no UI config entry or admin exposes Extensions config)
-        try {
-            val settingsBuilder = Request.Builder()
-                .url("$sanitizedUrl$apiPrefix/settings")
-                .get()
-            if (cookies.isNotEmpty()) {
-                settingsBuilder.addHeader("Cookie", cookies)
+        // 3. Check extension list endpoints (when exposed by PiGallery2 4.0)
+        val listUrls = listOf(
+            "$sanitizedUrl$cleanPrefix/extension/list",
+            "$sanitizedUrl$cleanPrefix/admin/extension/list"
+        )
+        for (listUrl in listUrls) {
+            inspectConfigUrl(listUrl)?.let { found ->
+                val resolved = resolveRoleConstraint(found)
+                persistSmartSearchExtensionInfo(resolved)
+                return resolved
             }
-            client.newCall(settingsBuilder.build()).execute().use { response ->
-                if (response.isSuccessful) {
-                    val bodyString = response.body?.string().orEmpty()
-                    if (bodyString.isNotBlank() && !isHtmlResponse(bodyString)) {
-                        val parsed = try {
-                            mapAdapter.fromJson(bodyString)
-                        } catch (_: Exception) {
-                            null
-                        }
-                        if (parsed != null && parsed["error"] == null) {
-                            val candidate = parsed["result"] ?: parsed
-                            val info = SmartSearchExtensionHelper.inspectExtensionConfig(candidate)
-                            if (info != null) {
-                                persistSmartSearchExtensionInfo(info)
-                                return info
-                            }
-                        }
-                    }
-                }
-            }
-        } catch (_: Exception) {
-            // Fall through to status probes
         }
 
-        // 3. Direct non-destructive status probe on known smart-search extension routes
+        // 4. Check /settings (Admin-only on PiGallery2; returns 403 for non-Admin users and is skipped cleanly)
+        inspectConfigUrl("$sanitizedUrl$cleanPrefix/settings")?.let { found ->
+            val resolved = resolveRoleConstraint(found)
+            persistSmartSearchExtensionInfo(resolved)
+            return resolved
+        }
+
+        var forbiddenFallback: SmartSearchExtensionInfo? = null
+
+        // 5. Direct non-destructive status/health/capabilities probe on known smart-search routes
         val probeCandidates = SmartSearchExtensionHelper.buildStatusProbeCandidates(
             baseUrl = sanitizedUrl,
-            apiPrefix = apiPrefix,
+            apiPrefix = cleanPrefix,
             discoveredExtensionId = prefs.smartSearchExtensionId
         )
         for ((extId, url) in probeCandidates) {
@@ -1591,27 +1653,43 @@ class PiGalleryApi(private val context: android.content.Context) {
                     if (response.code == 401) {
                         throw UnauthorizedSessionException("Unauthorized. Session might have expired.")
                     }
+                    val bodyString = response.body?.string().orEmpty()
+                    if (response.code == 403 && !isHtmlResponse(bodyString)) {
+                        if (forbiddenFallback == null) {
+                            forbiddenFallback = SmartSearchExtensionInfo(
+                                installed = true,
+                                extensionId = extId,
+                                searchEndpoint = "",
+                                canUse = false,
+                                minRole = UserRoles.ADMIN
+                            )
+                        }
+                        return@use
+                    }
                     if (response.isSuccessful) {
-                        val bodyString = response.body?.string().orEmpty()
-                        if (bodyString.isNotBlank() && !isHtmlResponse(bodyString)) {
-                            val parsed = try {
-                                mapAdapter.fromJson(bodyString)
-                            } catch (_: Exception) {
-                                null
-                            }
-                            if (parsed != null && parsed["error"] == null) {
-                                val resultObj = parsed["result"] as? Map<*, *>
-                                val enabled = (resultObj?.get("enabled") as? Boolean)
-                                    ?: (parsed["enabled"] as? Boolean)
-                                    ?: true
-                                val info = SmartSearchExtensionInfo(
+                        val payload = parseJsonEnvelopePayload(bodyString)
+                        if (payload is Map<*, *>) {
+                            val enabled = (payload["enabled"] as? Boolean) ?: true
+                            val minRole = UserRoles.fromValue(
+                                payload["minRole"] ?: payload["minSearchRole"] ?: payload["requiredRole"]
+                            ) ?: UserRoles.USER
+                            val canUse = (payload["canSearch"] as? Boolean)
+                                ?: (payload["canUse"] as? Boolean)
+                                ?: enabled
+                            val endpoint = (payload["searchEndpoint"] as? String)
+                                ?: (payload["endpoint"] as? String)
+                                ?: ""
+                            val info = resolveRoleConstraint(
+                                SmartSearchExtensionInfo(
                                     installed = enabled,
                                     extensionId = extId,
-                                    searchEndpoint = ""
+                                    searchEndpoint = endpoint,
+                                    canUse = enabled && canUse,
+                                    minRole = minRole
                                 )
-                                persistSmartSearchExtensionInfo(info)
-                                return info
-                            }
+                            )
+                            persistSmartSearchExtensionInfo(info)
+                            return info
                         }
                     }
                 }
@@ -1622,7 +1700,78 @@ class PiGalleryApi(private val context: android.content.Context) {
             }
         }
 
-        val missingInfo = SmartSearchExtensionInfo(installed = false)
+        // 6. Direct search-endpoint probe for extensions without a /status or /health endpoint
+        val searchProbeCandidates = SmartSearchExtensionHelper.buildSearchEndpointProbeCandidates(
+            baseUrl = sanitizedUrl,
+            apiPrefix = cleanPrefix,
+            discoveredExtensionId = prefs.smartSearchExtensionId
+        )
+        for ((extId, url) in searchProbeCandidates) {
+            val reqBuilder = Request.Builder().url(url).get()
+            if (cookies.isNotEmpty()) {
+                reqBuilder.addHeader("Cookie", cookies)
+            }
+            try {
+                client.newCall(reqBuilder.build()).execute().use { response ->
+                    if (response.code == 401) {
+                        throw UnauthorizedSessionException("Unauthorized. Session might have expired.")
+                    }
+                    val bodyString = response.body?.string().orEmpty()
+                    if (isHtmlResponse(bodyString)) return@use
+                    val relativeEndpoint = if (url.startsWith(sanitizedUrl)) {
+                        url.removePrefix(sanitizedUrl)
+                    } else {
+                        ""
+                    }
+                    if (response.code == 403) {
+                        if (forbiddenFallback == null) {
+                            forbiddenFallback = SmartSearchExtensionInfo(
+                                installed = true,
+                                extensionId = extId,
+                                searchEndpoint = relativeEndpoint,
+                                canUse = false,
+                                minRole = UserRoles.ADMIN
+                            )
+                        }
+                        return@use
+                    }
+                    val isLiveSearchRoute = when (response.code) {
+                        204 -> true
+                        in 200..299 -> parseJsonEnvelopePayload(bodyString) != null
+                        400, 422 -> parseAnyJsonSafe(bodyString) != null
+                        405 -> bodyString.isBlank() ||
+                            parseAnyJsonSafe(bodyString) != null ||
+                            !response.header("Allow").isNullOrBlank()
+                        else -> false
+                    }
+                    if (isLiveSearchRoute) {
+                        val info = resolveRoleConstraint(
+                            SmartSearchExtensionInfo(
+                                installed = true,
+                                extensionId = extId,
+                                searchEndpoint = relativeEndpoint,
+                                canUse = true,
+                                minRole = UserRoles.USER
+                            )
+                        )
+                        persistSmartSearchExtensionInfo(info)
+                        return info
+                    }
+                }
+            } catch (auth: UnauthorizedSessionException) {
+                throw auth
+            } catch (_: Exception) {
+                // Try next candidate
+            }
+        }
+
+        if (forbiddenFallback != null) {
+            val denied = forbiddenFallback!!
+            persistSmartSearchExtensionInfo(denied)
+            return denied
+        }
+
+        val missingInfo = SmartSearchExtensionInfo(installed = false, canUse = false)
         persistSmartSearchExtensionInfo(missingInfo)
         return missingInfo
     }
@@ -1630,6 +1779,8 @@ class PiGalleryApi(private val context: android.content.Context) {
     private fun persistSmartSearchExtensionInfo(info: SmartSearchExtensionInfo) {
         prefs.smartSearchExtensionChecked = true
         prefs.smartSearchExtensionInstalled = info.installed
+        prefs.smartSearchCanUse = info.installed && info.canUse
+        prefs.smartSearchMinRole = info.minRole
         if (info.installed) {
             if (info.extensionId.isNotBlank()) {
                 prefs.smartSearchExtensionId = info.extensionId

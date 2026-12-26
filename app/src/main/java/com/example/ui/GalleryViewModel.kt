@@ -134,6 +134,7 @@ enum class ActiveTab {
     GALLERY,
     ALBUMS,
     PERSONS,
+    FACE_REVIEW,
     REDISCOVER,
     SETTINGS
 }
@@ -408,9 +409,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val prevSmartEnabled = isSmartSearchEnabled.value
         val smartInstalled = prefs.smartSearchExtensionInstalled
         val smartChecked = prefs.smartSearchExtensionChecked
+        val smartCanUse = prefs.smartSearchCanUse
         val smartEnabled = prefs.isSmartSearchEffectivelyEnabled
         isSmartSearchExtensionInstalled.value = smartInstalled
         isSmartSearchExtensionChecked.value = smartChecked
+        isSmartSearchCanUse.value = smartCanUse
+        smartSearchMinRole.value = prefs.smartSearchMinRole
         isSmartSearchEnabled.value = smartEnabled
         if (!smartEnabled) {
             isSmartSearchModeActive.value = false
@@ -425,6 +429,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         isXmpEditorFaceRecognitionEnabled.value = prefs.xmpEditorFaceRecognitionEnabled
         isXmpEditorEnabled.value = prefs.isXmpEditorEffectivelyEnabled
         xmpEditorLastFiveTags.value = prefs.xmpEditorLastFiveTags
+        if (!tvCapabilities().allowXmpMetadataEditor || !prefs.isXmpEditorEffectivelyEnabled || !prefs.xmpEditorFaceRecognitionEnabled) {
+            _faceReviewPendingCount.value = 0
+            if (_activeTab.value == ActiveTab.FACE_REVIEW) {
+                _activeTab.value = ActiveTab.PERSONS
+            }
+        }
     }
 
     // Reactive Visual Settings StateFlows
@@ -455,6 +465,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     val searchQuery = MutableStateFlow("")
     val isSmartSearchExtensionInstalled = MutableStateFlow(prefs.smartSearchExtensionInstalled)
     val isSmartSearchExtensionChecked = MutableStateFlow(prefs.smartSearchExtensionChecked)
+    val isSmartSearchCanUse = MutableStateFlow(prefs.smartSearchCanUse)
+    val smartSearchMinRole = MutableStateFlow(prefs.smartSearchMinRole)
     val isSmartSearchChecking = MutableStateFlow(false)
     val isSmartSearchEnabled = MutableStateFlow(prefs.isSmartSearchEffectivelyEnabled)
     val isSmartSearchModeActive = MutableStateFlow(prefs.isSmartSearchEffectivelyEnabled)
@@ -466,6 +478,11 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     val isXmpEditorChecking = MutableStateFlow(false)
     val isXmpEditorEnabled = MutableStateFlow(prefs.isXmpEditorEffectivelyEnabled)
     val xmpEditorLastFiveTags = MutableStateFlow(prefs.xmpEditorLastFiveTags)
+    private val _faceReviewPendingCount = MutableStateFlow(0)
+    val faceReviewPendingCount: StateFlow<Int> = _faceReviewPendingCount.asStateFlow()
+    @Volatile
+    private var lastFaceReviewCountCheckMs: Long = 0L
+    private val isRefreshingFaceReviewCount = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile
     private var cachedXmpTaxonomy: com.example.data.XmpTaxonomy? = null
     @Volatile
@@ -592,8 +609,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setSmartSearchEnabled(enabled: Boolean) {
-        if (!prefs.smartSearchExtensionInstalled) {
-            // Fail-closed: cannot enable Smart Search when the extension is not installed
+        if (!prefs.smartSearchExtensionInstalled || !prefs.smartSearchCanUse) {
+            // Fail-closed: cannot enable Smart Search when the extension is missing or disallowed for user role
             isSmartSearchEnabled.value = false
             isSmartSearchModeActive.value = false
             return
@@ -621,7 +638,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             syncPermissionStateFlows()
             return
         }
-        val server = prefs.serverUrl
+        val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
         if (server.isEmpty()) {
             syncPermissionStateFlows()
             return
@@ -645,16 +662,73 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         if (!prefs.xmpEditorExtensionInstalled || !prefs.xmpEditorCanEdit) {
             // Fail-closed: cannot enable XMP Editor if missing or user lacks server minEditRole
             isXmpEditorEnabled.value = false
+            _faceReviewPendingCount.value = 0
+            if (_activeTab.value == ActiveTab.FACE_REVIEW) {
+                _activeTab.value = ActiveTab.PERSONS
+            }
             return
         }
         prefs.xmpEditorUserPref = if (enabled) 1 else 0
         isXmpEditorEnabled.value = enabled
+        if (enabled) {
+            refreshFaceReviewPendingCount(force = true)
+        } else {
+            _faceReviewPendingCount.value = 0
+            if (_activeTab.value == ActiveTab.FACE_REVIEW) {
+                _activeTab.value = ActiveTab.PERSONS
+            }
+        }
+    }
+
+    fun updateFaceReviewPendingCount(count: Int) {
+        val sanitized = count.coerceAtLeast(0)
+        _faceReviewPendingCount.value = sanitized
+        if (sanitized == 0 && _activeTab.value == ActiveTab.FACE_REVIEW) {
+            _activeTab.value = ActiveTab.PERSONS
+        }
+    }
+
+    fun refreshFaceReviewPendingCount(force: Boolean = false) {
+        if (!tvCapabilities().allowXmpMetadataEditor ||
+            !prefs.isXmpEditorEffectivelyEnabled ||
+            !prefs.xmpEditorFaceRecognitionEnabled
+        ) {
+            _faceReviewPendingCount.value = 0
+            if (_activeTab.value == ActiveTab.FACE_REVIEW) {
+                _activeTab.value = ActiveTab.PERSONS
+            }
+            return
+        }
+        val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
+        if (!prefs.isLoggedIn || server.isEmpty()) return
+
+        val now = System.currentTimeMillis()
+        if (!force && now - lastFaceReviewCountCheckMs < 30_000L) return
+        if (!isRefreshingFaceReviewCount.compareAndSet(false, true)) return
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val overview = executeAuthenticated { activeCookies, activePrefix ->
+                    api.xmpEditorApi.getFaceReviewOverview(server, activeCookies, activePrefix, limit = 1)
+                }
+                lastFaceReviewCountCheckMs = System.currentTimeMillis()
+                val pending = if (overview.enabled) overview.totalPending.coerceAtLeast(0) else 0
+                updateFaceReviewPendingCount(pending)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Keep existing count on transient network failure
+            } finally {
+                isRefreshingFaceReviewCount.set(false)
+            }
+        }
     }
 
     fun checkXmpEditorExtension(force: Boolean = false) {
         if (isXmpEditorChecking.value) return
         if (!force && prefs.xmpEditorExtensionChecked) {
             syncPermissionStateFlows()
+            refreshFaceReviewPendingCount(force = false)
             return
         }
         val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
@@ -668,11 +742,16 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 executeAuthenticated { activeCookies, activePrefix ->
                     api.xmpEditorApi.detectCapabilities(server, activeCookies, activePrefix)
                 }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (_: Exception) {
                 // Keep known status fail-closed on transient network error
             } finally {
                 syncPermissionStateFlows()
                 isXmpEditorChecking.value = false
+                if (prefs.isXmpEditorEffectivelyEnabled && prefs.xmpEditorFaceRecognitionEnabled) {
+                    refreshFaceReviewPendingCount(force = true)
+                }
             }
         }
     }
@@ -690,9 +769,19 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     fun getXmpMaxBatchSize(): Int = prefs.xmpEditorMaxBatchSize.coerceIn(1, 100)
 
+    private suspend inline fun <T> runXmpSuspendCatching(crossinline block: suspend () -> T): Result<T> {
+        return try {
+            Result.success(block())
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
     suspend fun loadXmpPhotoMetadata(relativePath: String): Result<com.example.data.XmpPhotoMetadata> =
         kotlinx.coroutines.withContext(Dispatchers.IO) {
-            runCatching {
+            runXmpSuspendCatching {
                 val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
                 executeAuthenticated { activeCookies, activePrefix ->
                     api.xmpEditorApi.getPhotoMetadata(server, relativePath, activeCookies, activePrefix)
@@ -708,7 +797,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             if (query.isBlank() && !forceRefresh) {
                 cachedXmpTaxonomy?.let { return@withContext Result.success(it) }
             }
-            runCatching {
+            runXmpSuspendCatching {
                 val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
                 val taxonomy = executeAuthenticated { activeCookies, activePrefix ->
                     api.xmpEditorApi.getTaxonomy(server, activeCookies, activePrefix, query = query)
@@ -734,7 +823,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             if (query.isBlank() && !forceRefresh) {
                 cachedXmpPeople?.let { return@withContext Result.success(it) }
             }
-            runCatching {
+            runXmpSuspendCatching {
                 val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
                 val people = executeAuthenticated { activeCookies, activePrefix ->
                     api.xmpEditorApi.getPeople(server, activeCookies, activePrefix, query = query)
@@ -755,7 +844,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         dismissFaceIds: List<String>? = null
     ): Result<com.example.data.XmpSaveResult> =
         kotlinx.coroutines.withContext(Dispatchers.IO) {
-            runCatching {
+            runXmpSuspendCatching {
                 val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
                 val result = executeAuthenticated { activeCookies, activePrefix ->
                     api.xmpEditorApi.savePhotoMetadata(
@@ -793,7 +882,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         regions: List<com.example.data.XmpFaceRegion>
     ): Result<com.example.data.XmpPhotoFaces> =
         kotlinx.coroutines.withContext(Dispatchers.IO) {
-            runCatching {
+            runXmpSuspendCatching {
                 val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
                 executeAuthenticated { activeCookies, activePrefix ->
                     api.xmpEditorApi.rescanPhotoFaces(
@@ -815,7 +904,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         rating: Int? = null
     ): Result<com.example.data.XmpBatchResult> =
         kotlinx.coroutines.withContext(Dispatchers.IO) {
-            runCatching {
+            runXmpSuspendCatching {
                 val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
                 val result = executeAuthenticated { activeCookies, activePrefix ->
                     api.xmpEditorApi.batchUpdateMetadata(
@@ -848,11 +937,14 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     suspend fun loadFaceReviewOverview(limit: Int = 500): Result<com.example.data.XmpFaceReviewOverview> =
         kotlinx.coroutines.withContext(Dispatchers.IO) {
-            runCatching {
+            runXmpSuspendCatching {
                 val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
-                executeAuthenticated { activeCookies, activePrefix ->
+                val overview = executeAuthenticated { activeCookies, activePrefix ->
                     api.xmpEditorApi.getFaceReviewOverview(server, activeCookies, activePrefix, limit = limit)
                 }
+                lastFaceReviewCountCheckMs = System.currentTimeMillis()
+                _faceReviewPendingCount.value = if (overview.enabled) overview.totalPending.coerceAtLeast(0) else 0
+                overview
             }
         }
 
@@ -860,7 +952,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         decisions: List<com.example.data.XmpFaceDecision>
     ): Result<com.example.data.XmpFaceDecisionResult> =
         kotlinx.coroutines.withContext(Dispatchers.IO) {
-            runCatching {
+            runXmpSuspendCatching {
                 val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
                 val result = executeAuthenticated { activeCookies, activePrefix ->
                     api.xmpEditorApi.decideFaceReviews(server, activeCookies, activePrefix, decisions)
@@ -876,27 +968,33 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         mode: String
     ): Result<com.example.data.XmpRestoreDismissedResult> =
         kotlinx.coroutines.withContext(Dispatchers.IO) {
-            runCatching {
+            runXmpSuspendCatching {
                 val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
-                executeAuthenticated { activeCookies, activePrefix ->
+                val res = executeAuthenticated { activeCookies, activePrefix ->
                     api.xmpEditorApi.restoreDismissedFaces(server, activeCookies, activePrefix, mode)
                 }
+                if (res.restored > 0) {
+                    refreshFaceReviewPendingCount(force = true)
+                }
+                res
             }
         }
 
     suspend fun cleanupFaceReviewDb(): Result<com.example.data.XmpCleanupFaceDbResult> =
         kotlinx.coroutines.withContext(Dispatchers.IO) {
-            runCatching {
+            runXmpSuspendCatching {
                 val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
-                executeAuthenticated { activeCookies, activePrefix ->
+                val res = executeAuthenticated { activeCookies, activePrefix ->
                     api.xmpEditorApi.cleanupFaceReviewDb(server, activeCookies, activePrefix)
                 }
+                updateFaceReviewPendingCount(res.pendingFaces)
+                res
             }
         }
 
     suspend fun resetFaceReviewWorker(): Result<Boolean> =
         kotlinx.coroutines.withContext(Dispatchers.IO) {
-            runCatching {
+            runXmpSuspendCatching {
                 val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
                 executeAuthenticated { activeCookies, activePrefix ->
                     api.xmpEditorApi.resetFaceReviewWorker(server, activeCookies, activePrefix)
@@ -980,6 +1078,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 _selectedPerson.value?.let { refreshPersonContent(it) }
                 refreshPersons()
             }
+            ActiveTab.FACE_REVIEW -> Unit
             ActiveTab.REDISCOVER -> refreshRediscover()
             ActiveTab.SETTINGS -> Unit
         }
@@ -1637,6 +1736,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setActiveTab(tab: ActiveTab) {
+        if (tab == ActiveTab.FACE_REVIEW && !tvCapabilities().allowXmpMetadataEditor) {
+            return
+        }
         val previousTab = _activeTab.value
         if (previousTab != ActiveTab.SETTINGS) {
             _previousNonSettingsTab.value = previousTab
@@ -1697,9 +1799,13 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 }
                 ActiveTab.PERSONS -> {
                     refreshUserPermissions(force = false)
+                    refreshFaceReviewPendingCount(force = false)
                     if (_personsState.value !is PersonsUiState.Success) {
                         loadPersons()
                     }
+                }
+                ActiveTab.FACE_REVIEW -> {
+                    refreshUserPermissions(force = false)
                 }
                 ActiveTab.REDISCOVER -> {
                     if (_rediscoverState.value !is RediscoverUiState.Success) {
@@ -5315,6 +5421,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         isSmartSearchChecking.value = false
         isSmartSearchModeActive.value = false
         isXmpEditorChecking.value = false
+        _faceReviewPendingCount.value = 0
+        lastFaceReviewCountCheckMs = 0L
         cachedXmpTaxonomy = null
         cachedXmpPeople = null
         syncPermissionStateFlows()

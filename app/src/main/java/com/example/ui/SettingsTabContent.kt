@@ -29,8 +29,8 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
@@ -970,9 +970,12 @@ fun SettingsTabContent(
 
                         val smartSearchInstalled by viewModel.isSmartSearchExtensionInstalled.collectAsState()
                         val smartSearchChecked by viewModel.isSmartSearchExtensionChecked.collectAsState()
+                        val smartSearchCanUse by viewModel.isSmartSearchCanUse.collectAsState()
+                        val smartSearchMinRole by viewModel.smartSearchMinRole.collectAsState()
                         val smartSearchChecking by viewModel.isSmartSearchChecking.collectAsState()
                         val smartSearchEnabled by viewModel.isSmartSearchEnabled.collectAsState()
-                        val canToggleSmartSearch = smartSearchInstalled && !smartSearchChecking
+                        val smartSearchAllowed = smartSearchInstalled && smartSearchCanUse
+                        val canToggleSmartSearch = smartSearchAllowed && !smartSearchChecking
 
                         LaunchedEffect(Unit) {
                             if (!smartSearchChecked) {
@@ -1003,7 +1006,7 @@ fun SettingsTabContent(
                                         imageVector = Icons.Default.AutoAwesome,
                                         contentDescription = null,
                                         modifier = Modifier.size(18.dp),
-                                        tint = if (smartSearchInstalled) {
+                                        tint = if (smartSearchAllowed) {
                                             MaterialTheme.colorScheme.primary
                                         } else {
                                             MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
@@ -1013,7 +1016,7 @@ fun SettingsTabContent(
                                         text = stringResource(R.string.smart_search_title),
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = if (smartSearchInstalled) {
+                                        color = if (smartSearchAllowed) {
                                             MaterialTheme.colorScheme.onSurface
                                         } else {
                                             MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
@@ -1023,19 +1026,28 @@ fun SettingsTabContent(
                                 Spacer(modifier = Modifier.height(2.dp))
                                 val subtitleText = when {
                                     smartSearchChecking -> stringResource(R.string.smart_search_checking)
-                                    smartSearchInstalled -> stringResource(R.string.smart_search_desc)
-                                    else -> stringResource(R.string.smart_search_missing_extension_hint)
+                                    !smartSearchInstalled -> stringResource(R.string.smart_search_missing_extension_hint)
+                                    !smartSearchCanUse && smartSearchMinRole >= com.example.data.UserRoles.ADMIN ->
+                                        stringResource(R.string.smart_search_admin_required_hint)
+                                    !smartSearchCanUse -> stringResource(R.string.smart_search_permission_denied_hint)
+                                    else -> stringResource(R.string.smart_search_desc)
+                                }
+                                val smartSearchHintTag = when {
+                                    !smartSearchChecking && !smartSearchInstalled -> "settings_smart_search_missing_hint"
+                                    !smartSearchChecking && smartSearchInstalled && !smartSearchCanUse ->
+                                        "settings_smart_search_permission_hint"
+                                    else -> null
                                 }
                                 Text(
                                     text = subtitleText,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = if (!smartSearchChecking && !smartSearchInstalled) {
+                                    color = if (!smartSearchChecking && !smartSearchAllowed) {
                                         MaterialTheme.colorScheme.error
                                     } else {
                                         MaterialTheme.colorScheme.onSurfaceVariant
                                     },
-                                    modifier = if (!smartSearchChecking && !smartSearchInstalled) {
-                                        Modifier.testTag("settings_smart_search_missing_hint")
+                                    modifier = if (smartSearchHintTag != null) {
+                                        Modifier.testTag(smartSearchHintTag)
                                     } else {
                                         Modifier
                                     }
@@ -1114,7 +1126,7 @@ fun SettingsTabContent(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Default.Edit,
+                                            imageVector = Icons.Default.LocalOffer,
                                             contentDescription = null,
                                             modifier = Modifier.size(18.dp),
                                             tint = if (xmpAllowed) {

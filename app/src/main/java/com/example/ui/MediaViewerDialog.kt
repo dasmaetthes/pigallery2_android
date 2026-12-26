@@ -1271,7 +1271,7 @@ fun MediaViewerDialog(
                                             },
                                             leadingIcon = {
                                                 Icon(
-                                                    imageVector = Icons.Default.Edit,
+                                                    imageVector = Icons.Default.LocalOffer,
                                                     contentDescription = null
                                                 )
                                             }

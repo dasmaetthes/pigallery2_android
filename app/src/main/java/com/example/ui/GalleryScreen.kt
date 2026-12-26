@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Deselect
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
@@ -54,6 +55,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.Face
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Person
@@ -174,9 +176,21 @@ fun GalleryScreen(
     var showMapDialog by remember { mutableStateOf(false) }
     var mapInitialMediaId by remember { mutableStateOf<String?>(null) }
     var showBatchXmpEditor by remember { mutableStateOf(false) }
-    var showFaceReview by remember { mutableStateOf(false) }
     val isXmpEditorEnabled by viewModel.isXmpEditorEnabled.collectAsState()
+    val isXmpFaceRecognitionEnabled by viewModel.isXmpEditorFaceRecognitionEnabled.collectAsState()
+    val faceReviewPendingCount by viewModel.faceReviewPendingCount.collectAsState()
     val effectiveIsXmpEditorEnabled = tvCapabilities.canUseXmpMetadataEditor(isXmpEditorEnabled)
+    val showFaceReviewTab = effectiveIsXmpEditorEnabled && faceReviewPendingCount > 0
+    LaunchedEffect(effectiveIsXmpEditorEnabled, isXmpFaceRecognitionEnabled) {
+        if (effectiveIsXmpEditorEnabled && isXmpFaceRecognitionEnabled) {
+            viewModel.refreshFaceReviewPendingCount(force = false)
+        }
+    }
+    LaunchedEffect(showFaceReviewTab, activeTab) {
+        if (!showFaceReviewTab && activeTab == ActiveTab.FACE_REVIEW) {
+            viewModel.setActiveTab(ActiveTab.PERSONS)
+        }
+    }
     var dismissedUpdateVersion by rememberSaveable { mutableStateOf<String?>(null) }
     val canManageAlbums by viewModel.canManageAlbums.collectAsState()
     val saveAlbumState by viewModel.saveAlbumState.collectAsState()
@@ -344,6 +358,7 @@ fun GalleryScreen(
         }
         ActiveTab.ALBUMS -> albumsGridFirstItemFocusRequester
         ActiveTab.PERSONS -> personsGridFirstItemFocusRequester
+        ActiveTab.FACE_REVIEW -> personsGridFirstItemFocusRequester
         ActiveTab.REDISCOVER -> rediscoverFirstItemFocusRequester
         ActiveTab.SETTINGS -> settingsFirstItemFocusRequester
     }
@@ -488,6 +503,36 @@ fun GalleryScreen(
                             label = { Text(stringResource(R.string.persons)) },
                             modifier = Modifier.testTag("nav_tab_persons")
                         )
+                        if (showFaceReviewTab) {
+                            NavigationRailItem(
+                                selected = activeTab == ActiveTab.FACE_REVIEW,
+                                onClick = { viewModel.setActiveTab(ActiveTab.FACE_REVIEW) },
+                                icon = {
+                                    BadgedBox(
+                                        badge = {
+                                            Badge {
+                                                Text(
+                                                    text = if (faceReviewPendingCount > 99) "99+" else faceReviewPendingCount.toString()
+                                                )
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = if (activeTab == ActiveTab.FACE_REVIEW) Icons.Filled.Face else Icons.Outlined.Face,
+                                            contentDescription = stringResource(R.string.face_review_title)
+                                        )
+                                    }
+                                },
+                                label = {
+                                    Text(
+                                        text = stringResource(R.string.face_review_title),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                modifier = Modifier.testTag("nav_tab_face_review")
+                            )
+                        }
                         NavigationRailItem(
                             selected = activeTab == ActiveTab.REDISCOVER,
                             onClick = { viewModel.setActiveTab(ActiveTab.REDISCOVER) },
@@ -512,88 +557,85 @@ fun GalleryScreen(
 
             Scaffold(
                 topBar = {
-                    UnifiedGlobalTopAppBar(
-                        viewModel = viewModel,
-                        activeTab = activeTab,
-                        isSelectMode = effectiveIsSelectMode,
-                        selectedMediaForShare = selectedMediaForShare,
-                        currentVisibleMediaList = currentVisibleMediaList,
-                        mapMediaList = mapMediaList,
-                        isTv = isTv,
-                        isTopBarSearchExpanded = isTopBarSearchExpanded,
-                        isSearchActive = isSearchActive,
-                        searchQuery = searchQuery,
-                        textFieldValue = textFieldValue,
-                        onTextFieldValueChange = { textFieldValue = it },
-                        showSearchSuggestions = showSearchSuggestions,
-                        isAlbumsSearchActive = isAlbumsSearchActive,
-                        albumsFilterQuery = albumsFilterQuery,
-                        isPersonsSearchActive = isPersonsSearchActive,
-                        personsFilterQuery = personsFilterQuery,
-                        galleryState = galleryState,
-                        albumsState = albumsState,
-                        personsState = personsState,
-                        albumContentState = albumContentState,
-                        personContentState = personContentState,
-                        rediscoverState = rediscoverState,
-                        pathHistory = pathHistory,
-                        defaultRootPath = defaultRootPath,
-                        galleryViewMode = galleryViewMode,
-                        isFlattened = isFlattened,
-                        hideProtectedItems = effectiveHideProtectedItems,
-                        selectedAlbum = selectedAlbum,
-                        selectedPerson = selectedPerson,
-                        canManageAlbums = effectiveCanManageAlbums,
-                        isSharingAvailable = effectiveIsSharingAvailable,
-                        isCreatingShare = isCreatingShare,
-                        shareDialogTarget = shareDialogTarget,
-                        searchFieldFocusRequester = searchFieldFocusRequester,
-                        searchSuggestionsFocusRequester = searchSuggestionsFocusRequester,
-                        galleryGridFirstItemFocusRequester = galleryGridFirstItemFocusRequester,
-                        albumsGridFirstItemFocusRequester = albumsGridFirstItemFocusRequester,
-                        personsGridFirstItemFocusRequester = personsGridFirstItemFocusRequester,
-                        rediscoverGridFirstItemFocusRequester = rediscoverFirstItemFocusRequester,
-                        settingsFirstItemFocusRequester = settingsFirstItemFocusRequester,
-                        searchExecuteButtonFocusRequester = searchExecuteButtonFocusRequester,
-                        searchQuickActionFocusRequester = searchQuickActionFocusRequester,
-                        onSearchExecuted = {
-                            if (isTv) {
-                                pendingTvFocusOnSearchResults = true
+                    if (activeTab != ActiveTab.FACE_REVIEW) {
+                        UnifiedGlobalTopAppBar(
+                            viewModel = viewModel,
+                            activeTab = activeTab,
+                            isSelectMode = effectiveIsSelectMode,
+                            selectedMediaForShare = selectedMediaForShare,
+                            currentVisibleMediaList = currentVisibleMediaList,
+                            mapMediaList = mapMediaList,
+                            isTv = isTv,
+                            isTopBarSearchExpanded = isTopBarSearchExpanded,
+                            isSearchActive = isSearchActive,
+                            searchQuery = searchQuery,
+                            textFieldValue = textFieldValue,
+                            onTextFieldValueChange = { textFieldValue = it },
+                            showSearchSuggestions = showSearchSuggestions,
+                            isAlbumsSearchActive = isAlbumsSearchActive,
+                            albumsFilterQuery = albumsFilterQuery,
+                            isPersonsSearchActive = isPersonsSearchActive,
+                            personsFilterQuery = personsFilterQuery,
+                            galleryState = galleryState,
+                            albumsState = albumsState,
+                            personsState = personsState,
+                            albumContentState = albumContentState,
+                            personContentState = personContentState,
+                            rediscoverState = rediscoverState,
+                            pathHistory = pathHistory,
+                            defaultRootPath = defaultRootPath,
+                            galleryViewMode = galleryViewMode,
+                            isFlattened = isFlattened,
+                            hideProtectedItems = effectiveHideProtectedItems,
+                            selectedAlbum = selectedAlbum,
+                            selectedPerson = selectedPerson,
+                            canManageAlbums = effectiveCanManageAlbums,
+                            isSharingAvailable = effectiveIsSharingAvailable,
+                            isCreatingShare = isCreatingShare,
+                            shareDialogTarget = shareDialogTarget,
+                            searchFieldFocusRequester = searchFieldFocusRequester,
+                            searchSuggestionsFocusRequester = searchSuggestionsFocusRequester,
+                            galleryGridFirstItemFocusRequester = galleryGridFirstItemFocusRequester,
+                            albumsGridFirstItemFocusRequester = albumsGridFirstItemFocusRequester,
+                            personsGridFirstItemFocusRequester = personsGridFirstItemFocusRequester,
+                            rediscoverGridFirstItemFocusRequester = rediscoverFirstItemFocusRequester,
+                            settingsFirstItemFocusRequester = settingsFirstItemFocusRequester,
+                            searchExecuteButtonFocusRequester = searchExecuteButtonFocusRequester,
+                            searchQuickActionFocusRequester = searchQuickActionFocusRequester,
+                            onSearchExecuted = {
+                                if (isTv) {
+                                    pendingTvFocusOnSearchResults = true
+                                }
+                            },
+                            onOpenQueryBuilder = { showQueryBuilder = true },
+                            onOpenMap = { if (tvCapabilities.allowMapView) showMapDialog = true },
+                            onOpenAbout = { showAboutDialog = true },
+                            onOpenSaveAlbum = { query ->
+                                if (effectiveCanManageAlbums) {
+                                    queryToSaveAsAlbum = query
+                                    viewModel.resetSaveAlbumState()
+                                    showSaveAlbumDialog = true
+                                }
+                            },
+                            onOpenDeleteAlbum = { album ->
+                                if (effectiveCanManageAlbums) {
+                                    viewModel.resetDeleteAlbumState()
+                                    albumToDelete = album
+                                }
+                            },
+                            onOpenShareDialog = { target ->
+                                if (effectiveIsSharingAvailable) {
+                                    viewModel.openShareDialog(target)
+                                    shareDialogTarget = target
+                                }
+                            },
+                            onOpenBatchMetadataEditor = {
+                                if (effectiveIsXmpEditorEnabled && selectedMediaForShare.isNotEmpty()) {
+                                    showBatchXmpEditor = true
+                                }
                             }
-                        },
-                        onOpenQueryBuilder = { showQueryBuilder = true },
-                        onOpenMap = { if (tvCapabilities.allowMapView) showMapDialog = true },
-                        onOpenAbout = { showAboutDialog = true },
-                        onOpenSaveAlbum = { query ->
-                            if (effectiveCanManageAlbums) {
-                                queryToSaveAsAlbum = query
-                                viewModel.resetSaveAlbumState()
-                                showSaveAlbumDialog = true
-                            }
-                        },
-                        onOpenDeleteAlbum = { album ->
-                            if (effectiveCanManageAlbums) {
-                                viewModel.resetDeleteAlbumState()
-                                albumToDelete = album
-                            }
-                        },
-                        onOpenShareDialog = { target ->
-                            if (effectiveIsSharingAvailable) {
-                                viewModel.openShareDialog(target)
-                                shareDialogTarget = target
-                            }
-                        },
-                        onOpenBatchMetadataEditor = {
-                            if (effectiveIsXmpEditorEnabled && selectedMediaForShare.isNotEmpty()) {
-                                showBatchXmpEditor = true
-                            }
-                        },
-                        onOpenFaceReview = {
-                            if (effectiveIsXmpEditorEnabled) {
-                                showFaceReview = true
-                            }
-                        }
-                    )
+                        )
+                    }
                 },
                 bottomBar = {
                     if (!useNavigationRail && !effectiveIsSelectMode) {
@@ -636,9 +678,39 @@ fun GalleryScreen(
                                         contentDescription = stringResource(R.string.persons)
                                     )
                                 },
-                                label = { Text(stringResource(R.string.persons)) },
+                                label = { Text(stringResource(R.string.persons), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 modifier = Modifier.testTag("nav_tab_persons")
                             )
+                            if (showFaceReviewTab) {
+                                NavigationBarItem(
+                                    selected = activeTab == ActiveTab.FACE_REVIEW,
+                                    onClick = { viewModel.setActiveTab(ActiveTab.FACE_REVIEW) },
+                                    icon = {
+                                        BadgedBox(
+                                            badge = {
+                                                Badge {
+                                                    Text(
+                                                        text = if (faceReviewPendingCount > 99) "99+" else faceReviewPendingCount.toString()
+                                                    )
+                                                }
+                                            }
+                                        ) {
+                                            Icon(
+                                                imageVector = if (activeTab == ActiveTab.FACE_REVIEW) Icons.Filled.Face else Icons.Outlined.Face,
+                                                contentDescription = stringResource(R.string.face_review_title)
+                                            )
+                                        }
+                                    },
+                                    label = {
+                                        Text(
+                                            text = stringResource(R.string.face_review_title),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("nav_tab_face_review")
+                                )
+                            }
                             NavigationBarItem(
                                 selected = activeTab == ActiveTab.REDISCOVER,
                                 onClick = { viewModel.setActiveTab(ActiveTab.REDISCOVER) },
@@ -648,7 +720,7 @@ fun GalleryScreen(
                                         contentDescription = stringResource(R.string.rediscover)
                                     )
                                 },
-                                label = { Text(stringResource(R.string.rediscover)) },
+                                label = { Text(stringResource(R.string.rediscover), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 modifier = Modifier.testTag("nav_tab_rediscover")
                             )
                         }
@@ -711,6 +783,12 @@ fun GalleryScreen(
                                 ActiveTab.PERSONS -> PersonsTabContent(
                                     viewModel = viewModel,
                                     firstItemFocusRequester = personsGridFirstItemFocusRequester
+                                )
+                                ActiveTab.FACE_REVIEW -> FaceReviewTabContent(
+                                    viewModel = viewModel,
+                                    onChangesMade = {
+                                        viewModel.refreshAfterXmpChanges(includePersons = true)
+                                    }
                                 )
                                 ActiveTab.REDISCOVER -> RediscoverTabContent(
                                     viewModel = viewModel,
@@ -857,18 +935,6 @@ fun GalleryScreen(
                 onSaved = {
                     showBatchXmpEditor = false
                     viewModel.exitSelectMode()
-                }
-            )
-        }
-
-        if (showFaceReview && effectiveIsXmpEditorEnabled) {
-            FaceReviewDialog(
-                viewModel = viewModel,
-                onDismiss = { madeChanges ->
-                    showFaceReview = false
-                    if (madeChanges) {
-                        viewModel.refreshAfterXmpChanges(includePersons = true)
-                    }
                 }
             )
         }

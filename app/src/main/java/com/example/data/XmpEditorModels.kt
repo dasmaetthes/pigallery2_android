@@ -278,6 +278,11 @@ object XmpEditorHelper {
         ax: Float, ay: Float, aw: Float, ah: Float,
         bx: Float, by: Float, bw: Float, bh: Float
     ): Float {
+        if (!ax.isFinite() || !ay.isFinite() || !aw.isFinite() || !ah.isFinite() ||
+            !bx.isFinite() || !by.isFinite() || !bw.isFinite() || !bh.isFinite()
+        ) {
+            return 0f
+        }
         val x1 = max(ax - aw / 2f, bx - bw / 2f)
         val y1 = max(ay - ah / 2f, by - bh / 2f)
         val x2 = min(ax + aw / 2f, bx + bw / 2f)
@@ -294,6 +299,11 @@ object XmpEditorHelper {
         ax: Float, ay: Float, aw: Float, ah: Float,
         bx: Float, by: Float, bw: Float, bh: Float
     ): Boolean {
+        if (!ax.isFinite() || !ay.isFinite() || !aw.isFinite() || !ah.isFinite() ||
+            !bx.isFinite() || !by.isFinite() || !bw.isFinite() || !bh.isFinite()
+        ) {
+            return false
+        }
         if (faceBoxIoU(ax, ay, aw, ah, bx, by, bw, bh) >= 0.35f) return true
         val dx = ax - bx
         val dy = ay - by
@@ -316,14 +326,22 @@ object XmpEditorHelper {
         dyNorm: Float,
         minSide: Float = 0.015f
     ): XmpNormalizedFaceBox {
-        val left = (x - w / 2f).coerceIn(0f, 1f)
-        val top = (y - h / 2f).coerceIn(0f, 1f)
-        val right = (x + w / 2f).coerceIn(0f, 1f)
-        val bottom = (y + h / 2f).coerceIn(0f, 1f)
+        val safeX = if (x.isFinite()) x.coerceIn(0f, 1f) else 0.5f
+        val safeY = if (y.isFinite()) y.coerceIn(0f, 1f) else 0.5f
+        val safeW = if (w.isFinite()) w.coerceIn(0.001f, 1f) else 0.2f
+        val safeH = if (h.isFinite()) h.coerceIn(0.001f, 1f) else 0.2f
+        val safeDx = if (dxNorm.isFinite()) dxNorm else 0f
+        val safeDy = if (dyNorm.isFinite()) dyNorm else 0f
+        val safeMinSide = if (minSide.isFinite()) minSide.coerceIn(0.004f, 0.5f) else 0.015f
+
+        val left = (safeX - safeW / 2f).coerceIn(0f, 1f)
+        val top = (safeY - safeH / 2f).coerceIn(0f, 1f)
+        val right = (safeX + safeW / 2f).coerceIn(0f, 1f)
+        val bottom = (safeY + safeH / 2f).coerceIn(0f, 1f)
         val origW = max(0.001f, right - left)
         val origH = max(0.001f, bottom - top)
-        val minW = min(max(0.004f, minSide), origW)
-        val minH = min(max(0.004f, minSide), origH)
+        val minW = min(max(0.004f, safeMinSide), origW)
+        val minH = min(max(0.004f, safeMinSide), origH)
 
         var nextLeft = left
         var nextTop = top
@@ -331,22 +349,22 @@ object XmpEditorHelper {
         var nextBottom = bottom
 
         if (mode == "move") {
-            nextLeft = max(0f, min(1f - origW, left + dxNorm))
-            nextTop = max(0f, min(1f - origH, top + dyNorm))
+            nextLeft = max(0f, min(1f - origW, left + safeDx))
+            nextTop = max(0f, min(1f - origH, top + safeDy))
             nextRight = nextLeft + origW
             nextBottom = nextTop + origH
         } else {
             if (mode.contains('w')) {
-                nextLeft = max(0f, min(right - minW, left + dxNorm))
+                nextLeft = max(0f, min(right - minW, left + safeDx))
             }
             if (mode.contains('e')) {
-                nextRight = min(1f, max(left + minW, right + dxNorm))
+                nextRight = min(1f, max(left + minW, right + safeDx))
             }
             if (mode.contains('n')) {
-                nextTop = max(0f, min(bottom - minH, top + dyNorm))
+                nextTop = max(0f, min(bottom - minH, top + safeDy))
             }
             if (mode.contains('s')) {
-                nextBottom = min(1f, max(top + minH, bottom + dyNorm))
+                nextBottom = min(1f, max(top + minH, bottom + safeDy))
             }
         }
 
@@ -452,16 +470,16 @@ object XmpEditorHelper {
         if (map == null) return XmpPhotoFaces()
         val regions = (map["regions"] as? List<*>)?.mapNotNull { item ->
             val rm = item as? Map<*, *> ?: return@mapNotNull null
-            val x = (rm["x"] as? Number)?.toFloat() ?: return@mapNotNull null
-            val y = (rm["y"] as? Number)?.toFloat() ?: return@mapNotNull null
-            val w = (rm["w"] as? Number)?.toFloat() ?: return@mapNotNull null
-            val h = (rm["h"] as? Number)?.toFloat() ?: return@mapNotNull null
+            val x = (rm["x"] as? Number)?.toFloat()?.takeIf { it.isFinite() } ?: return@mapNotNull null
+            val y = (rm["y"] as? Number)?.toFloat()?.takeIf { it.isFinite() } ?: return@mapNotNull null
+            val w = (rm["w"] as? Number)?.toFloat()?.takeIf { it.isFinite() && it > 0f } ?: return@mapNotNull null
+            val h = (rm["h"] as? Number)?.toFloat()?.takeIf { it.isFinite() && it > 0f } ?: return@mapNotNull null
             XmpFaceRegion(
                 name = rm["name"]?.toString().orEmpty(),
-                x = x,
-                y = y,
-                w = w,
-                h = h,
+                x = x.coerceIn(0f, 1f),
+                y = y.coerceIn(0f, 1f),
+                w = w.coerceIn(0.001f, 1f),
+                h = h.coerceIn(0.001f, 1f),
                 type = rm["type"]?.toString()?.ifBlank { "Face" } ?: "Face",
                 id = rm["id"]?.toString()?.takeIf { it.isNotBlank() }
             )
@@ -486,7 +504,8 @@ object XmpEditorHelper {
             val m = entry as? Map<*, *> ?: return@mapNotNull null
             val name = m["name"]?.toString()?.trim().orEmpty()
             if (name.isEmpty()) return@mapNotNull null
-            val conf = (m["confidence"] as? Number)?.toFloat() ?: 0f
+            val rawConf = (m["confidence"] as? Number)?.toFloat() ?: 0f
+            val conf = if (rawConf.isFinite()) rawConf.coerceIn(0f, 1f) else 0f
             XmpFaceCandidate(name = name, confidence = conf)
         }
     }
@@ -494,18 +513,19 @@ object XmpEditorHelper {
     private fun parseFaceSuggestion(map: Map<*, *>?): XmpFaceSuggestion? {
         if (map == null) return null
         val id = map["id"]?.toString()?.takeIf { it.isNotBlank() } ?: return null
-        val x = (map["x"] as? Number)?.toFloat() ?: return null
-        val y = (map["y"] as? Number)?.toFloat() ?: return null
-        val w = (map["w"] as? Number)?.toFloat() ?: return null
-        val h = (map["h"] as? Number)?.toFloat() ?: return null
+        val x = (map["x"] as? Number)?.toFloat()?.takeIf { it.isFinite() } ?: return null
+        val y = (map["y"] as? Number)?.toFloat()?.takeIf { it.isFinite() } ?: return null
+        val w = (map["w"] as? Number)?.toFloat()?.takeIf { it.isFinite() && it > 0f } ?: return null
+        val h = (map["h"] as? Number)?.toFloat()?.takeIf { it.isFinite() && it > 0f } ?: return null
+        val rawConf = (map["confidence"] as? Number)?.toFloat() ?: 0f
         return XmpFaceSuggestion(
             id = id,
-            x = x,
-            y = y,
-            w = w,
-            h = h,
+            x = x.coerceIn(0f, 1f),
+            y = y.coerceIn(0f, 1f),
+            w = w.coerceIn(0.001f, 1f),
+            h = h.coerceIn(0.001f, 1f),
             suggestedName = map["suggestedName"]?.toString()?.takeIf { it.isNotBlank() },
-            confidence = (map["confidence"] as? Number)?.toFloat() ?: 0f,
+            confidence = if (rawConf.isFinite()) rawConf.coerceIn(0f, 1f) else 0f,
             candidates = parseFaceCandidates(map["candidates"]),
             status = map["status"]?.toString().orEmpty().ifBlank { "pending" }
         )
@@ -561,10 +581,11 @@ object XmpEditorHelper {
         if (map == null) return null
         val id = map["id"]?.toString()?.takeIf { it.isNotBlank() } ?: return null
         val relPath = map["relativePath"]?.toString()?.takeIf { it.isNotBlank() } ?: return null
-        val x = (map["x"] as? Number)?.toFloat() ?: 0.5f
-        val y = (map["y"] as? Number)?.toFloat() ?: 0.5f
-        val w = (map["w"] as? Number)?.toFloat() ?: 0.2f
-        val h = (map["h"] as? Number)?.toFloat() ?: 0.2f
+        val x = (map["x"] as? Number)?.toFloat()?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f
+        val y = (map["y"] as? Number)?.toFloat()?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f
+        val w = (map["w"] as? Number)?.toFloat()?.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.001f, 1f) ?: 0.2f
+        val h = (map["h"] as? Number)?.toFloat()?.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.001f, 1f) ?: 0.2f
+        val rawConf = (map["confidence"] as? Number)?.toFloat() ?: 0f
         return XmpFaceReviewItem(
             id = id,
             relativePath = relPath,
@@ -574,7 +595,7 @@ object XmpEditorHelper {
             w = w,
             h = h,
             suggestedName = map["suggestedName"]?.toString()?.takeIf { it.isNotBlank() },
-            confidence = (map["confidence"] as? Number)?.toFloat() ?: 0f,
+            confidence = if (rawConf.isFinite()) rawConf.coerceIn(0f, 1f) else 0f,
             candidates = parseFaceCandidates(map["candidates"]),
             status = map["status"]?.toString().orEmpty().ifBlank { "pending" }
         )

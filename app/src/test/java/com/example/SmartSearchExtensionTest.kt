@@ -344,4 +344,194 @@ class SmartSearchExtensionTest {
         composeRule.onNodeWithTag("search_mode_standard_chip").assertIsDisplayed().performClick()
         assertFalse(currentMode)
     }
+
+    @Test
+    fun `detectSmartSearchExtension detects via index html ServerInject UIExtensionConfigs for normal User when settings returns 403`() {
+        prefs.userRole = com.example.data.UserRoles.USER
+        api.client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                when (path) {
+                    "/" -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(
+                            """
+                            <!doctype html>
+                            <html><head><script>
+                            var ServerInject = {
+                              user: {"id": 2, "name": "alice", "role": 3},
+                              ConfigInject: {"Gallery": {"maxPhotoSize": 100}},
+                              UIExtensionConfigs: [
+                                {
+                                  "tagName": "pg-smart-search",
+                                  "label": "PiGallery2 Smart Search",
+                                  "script": "/pgapi/extension/pigallery2-smart-search-extension/client.js"
+                                }
+                              ]
+                            };
+                            </script></head><body></body></html>
+                            """.trimIndent().toResponseBody("text/html".toMediaType())
+                        )
+                        .build()
+                    "/pgapi/settings" -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(403)
+                        .message("Forbidden")
+                        .body("""{"error":{"code":403,"message":"Admin required"},"result":null}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                    else -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(404)
+                        .message("Not Found")
+                        .body("""{"error":{"code":404,"message":"Not found"},"result":null}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+            }
+            .build()
+
+        val info = api.detectSmartSearchExtension("https://gallery.example.org", "c=1", "/pgapi")
+        assertTrue("Normal User should detect Smart Search from ServerInject.UIExtensionConfigs", info.installed)
+        assertTrue("Normal User should be allowed to use Smart Search", info.canUse)
+        assertEquals("pigallery2-smart-search-extension", info.extensionId)
+        assertTrue(prefs.smartSearchExtensionInstalled)
+        assertTrue(prefs.smartSearchCanUse)
+        assertTrue(prefs.isSmartSearchEffectivelyEnabled)
+    }
+
+    @Test
+    fun `detectSmartSearchExtension detects nested Server Extensions in settings and respects global disabled flag`() {
+        val nestedEnabled = mapOf(
+            "Server" to mapOf(
+                "Extensions" to mapOf(
+                    "enabled" to true,
+                    "extensions" to mapOf(
+                        "pigallery2-smart-search-extension" to mapOf(
+                            "enabled" to true,
+                            "configs" to mapOf("minRole" to 3)
+                        )
+                    )
+                )
+            )
+        )
+        val detected = SmartSearchExtensionHelper.inspectExtensionConfig(nestedEnabled)
+        assertNotNull(detected)
+        assertTrue(detected!!.installed)
+        assertEquals("pigallery2-smart-search-extension", detected.extensionId)
+
+        val globallyDisabled = mapOf(
+            "Server" to mapOf(
+                "Extensions" to mapOf(
+                    "enabled" to false,
+                    "extensions" to mapOf(
+                        "pigallery2-smart-search-extension" to mapOf("enabled" to true)
+                    )
+                )
+            )
+        )
+        val disabled = SmartSearchExtensionHelper.inspectExtensionConfig(globallyDisabled)
+        assertNotNull(disabled)
+        assertFalse(disabled!!.installed)
+    }
+
+    @Test
+    fun `detectSmartSearchExtension detects direct search route returning JSON 400 when status and settings unavailable`() {
+        prefs.userRole = com.example.data.UserRoles.USER
+        api.client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                when (path) {
+                    "/" -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("<!doctype html><html><body>PiGallery2</body></html>".toResponseBody("text/html".toMediaType()))
+                        .build()
+                    "/pgapi/settings" -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(403)
+                        .message("Forbidden")
+                        .body("""{"error":{"code":403},"result":null}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                    "/pgapi/extension/smart-search/search" -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(400)
+                        .message("Bad Request")
+                        .body("""{"error":{"code":400,"message":"Missing query parameter"},"result":null}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                    else -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(404)
+                        .message("Not Found")
+                        .body("""{"error":{"code":404},"result":null}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+            }
+            .build()
+
+        val info = api.detectSmartSearchExtension("https://gallery.example.org", "c=1", "/pgapi")
+        assertTrue(info.installed)
+        assertTrue(info.canUse)
+        assertEquals("/pgapi/extension/smart-search/search", info.searchEndpoint)
+        assertEquals("/pgapi/extension/smart-search/search", prefs.smartSearchEndpoint)
+    }
+
+    @Test
+    fun `detectSmartSearchExtension marks installed but role-restricted when extension endpoint itself returns 403`() {
+        prefs.userRole = com.example.data.UserRoles.USER
+        api.client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                when (path) {
+                    "/pgapi/extension/smart-search/status" -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(403)
+                        .message("Forbidden")
+                        .body("""{"error":{"code":403,"message":"Admin role required"},"result":null}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                    else -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(404)
+                        .message("Not Found")
+                        .body("""{"error":{"code":404},"result":null}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+            }
+            .build()
+
+        val info = api.detectSmartSearchExtension("https://gallery.example.org", "c=1", "/pgapi")
+        assertTrue(info.installed)
+        assertFalse(info.canUse)
+        assertEquals(com.example.data.UserRoles.ADMIN, info.minRole)
+        assertFalse(prefs.isSmartSearchEffectivelyEnabled)
+
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        vm.setSelectedSettingsTab(1)
+        composeRule.setContent {
+            SettingsTabContent(viewModel = vm)
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("settings_smart_search_permission_hint", useUnmergedTree = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_smart_search_missing_hint").assertDoesNotExist()
+        composeRule.onNodeWithTag("settings_smart_search_switch")
+            .performScrollTo()
+            .assertIsNotEnabled()
+            .assertIsOff()
+    }
 }

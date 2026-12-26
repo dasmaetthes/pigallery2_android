@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -33,12 +34,16 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.*
@@ -84,7 +89,6 @@ fun XmpMetadataEditorDialog(
     var showUnsavedGuard by remember { mutableStateOf(false) }
 
     var delimiter by remember { mutableStateOf(viewModel.getXmpDelimiter()) }
-    var conflictStatus by remember { mutableStateOf<String?>(null) }
     var folderTags by remember { mutableStateOf<List<String>>(emptyList()) }
     var taxonomy by remember { mutableStateOf(XmpTaxonomy()) }
     var knownPeople by remember { mutableStateOf<List<XmpKnownPerson>>(emptyList()) }
@@ -133,7 +137,6 @@ fun XmpMetadataEditorDialog(
         val photoResult = viewModel.loadXmpPhotoMetadata(relativePath)
         photoResult.onSuccess { meta ->
             delimiter = meta.delimiter
-            conflictStatus = meta.conflictStatus
             folderTags = meta.folderTags
             initialTags = meta.tags
             currentTags = meta.tags
@@ -259,48 +262,30 @@ fun XmpMetadataEditorDialog(
         facePersonInput = cleanName
     }
 
-    Dialog(
+    FullScreenModalDialog(
         onDismissRequest = { requestClose() },
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            dismissOnBackPress = false,
-            dismissOnClickOutside = false
-        )
+        dismissOnBackPress = false
     ) {
         BackHandler { requestClose() }
 
-        Surface(
+        Scaffold(
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("xmp_metadata_editor_dialog"),
-            color = MaterialTheme.colorScheme.surface
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .windowInsetsPadding(WindowInsets.safeDrawing)
-            ) {
-                // Header
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentWindowInsets = WindowInsets.safeDrawing,
+            topBar = {
                 TopAppBar(
                     title = {
-                        Column {
-                            Text(
-                                text = stringResource(R.string.edit_metadata),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = media.name,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        Text(
+                            text = stringResource(R.string.edit_metadata),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     },
-                    navigationIcon = {
+                    actions = {
                         IconButton(
                             onClick = { requestClose() },
                             modifier = Modifier.testTag("xmp_editor_close_button")
@@ -315,6 +300,68 @@ fun XmpMetadataEditorDialog(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                     )
                 )
+            },
+            bottomBar = {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    tonalElevation = 2.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .imePadding()
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                    ) {
+                        if (isSaving) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = stringResource(R.string.xmp_saving_metadata),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                        }
+                        if (!saveError.isNullOrBlank()) {
+                            Text(
+                                text = saveError ?: "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(bottom = 8.dp)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(
+                                onClick = { requestClose() },
+                                enabled = !isSaving
+                            ) {
+                                Text(stringResource(R.string.cancel))
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Button(
+                                onClick = { performSave() },
+                                enabled = !isLoading && loadError == null && !isSaving,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.testTag("xmp_editor_save_button")
+                            ) {
+                                Text(stringResource(R.string.xmp_save_button))
+                            }
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
 
                 // Unsaved guard banner
                 if (showUnsavedGuard) {
@@ -406,13 +453,29 @@ fun XmpMetadataEditorDialog(
                         else -> {
                             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                                 val isWide = maxWidth >= 680.dp && !isVideo
-                                val previewUrl = remember(relativePath, isVideo) {
-                                    val xmpUrl = viewModel.getXmpPreviewUrl(relativePath, minSize = 1280)
-                                    xmpUrl.ifBlank { viewModel.getThumbnailUrl(media) }
+                                val isZoomedIn = zoomScale > 1.05f
+                                val thumbUrl = remember(relativePath) {
+                                    viewModel.getXmpPreviewUrl(relativePath).ifBlank { viewModel.getThumbnailUrl(media) }
+                                }
+                                val previewUrl = remember(relativePath, isZoomedIn, thumbUrl) {
+                                    if (isZoomedIn) {
+                                        viewModel.getXmpPreviewUrl(relativePath, minSize = 1280).ifBlank { thumbUrl }
+                                    } else {
+                                        thumbUrl
+                                    }
+                                }
+                                val previewCacheKey = remember(relativePath, isZoomedIn) {
+                                    if (isZoomedIn) "xmp_preview_${relativePath}_1280"
+                                    else "xmp_preview_${relativePath}_thumb"
+                                }
+                                val placeholderCacheKey = remember(relativePath, isZoomedIn) {
+                                    if (isZoomedIn) "xmp_preview_${relativePath}_thumb" else null
                                 }
                                 val previewPane: @Composable (Modifier) -> Unit = { mod ->
                                     XmpPhotoPreviewPane(
                                         previewUrl = previewUrl,
+                                        previewCacheKey = previewCacheKey,
+                                        placeholderCacheKey = placeholderCacheKey,
                                         cookies = cookies,
                                         mediaName = media.name,
                                         isVideo = isVideo,
@@ -422,10 +485,8 @@ fun XmpMetadataEditorDialog(
                                             zoomScale = newZoom.coerceIn(1f, 4f)
                                             if (zoomScale <= 1.01f) panOffset = Offset.Zero
                                         },
-                                        onPanChange = { delta ->
-                                            if (zoomScale > 1f) {
-                                                panOffset = Offset(panOffset.x + delta.x, panOffset.y + delta.y)
-                                            }
+                                        onPanOffsetChange = { nextOffset ->
+                                            panOffset = nextOffset
                                         },
                                         facesEnabled = facesEnabled,
                                         faceProblem = faceProblem,
@@ -462,6 +523,7 @@ fun XmpMetadataEditorDialog(
                                             }
                                         },
                                         onSelectFace = { target ->
+                                            isAddFaceMode = false
                                             selectedFace = target
                                             facePersonInput = when (target) {
                                                 is SelectedFaceTarget.Region -> regions.getOrNull(target.index)?.name.orEmpty()
@@ -526,35 +588,8 @@ fun XmpMetadataEditorDialog(
                                 val editPane: @Composable (Modifier) -> Unit = { mod ->
                                     Column(
                                         modifier = mod,
-                                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                                        verticalArrangement = Arrangement.spacedBy(14.dp)
                                     ) {
-                                        if (!conflictStatus.isNullOrBlank()) {
-                                            Surface(
-                                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
-                                                shape = RoundedCornerShape(12.dp)
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(12.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Warning,
-                                                        contentDescription = null,
-                                                        tint = MaterialTheme.colorScheme.onErrorContainer,
-                                                        modifier = Modifier.size(18.dp)
-                                                    )
-                                                    Text(
-                                                        text = stringResource(R.string.xmp_conflict_warning),
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = MaterialTheme.colorScheme.onErrorContainer
-                                                    )
-                                                }
-                                            }
-                                        }
-
                                         // Rating section
                                         Column {
                                             Text(
@@ -562,7 +597,7 @@ fun XmpMetadataEditorDialog(
                                                 style = MaterialTheme.typography.labelLarge,
                                                 fontWeight = FontWeight.SemiBold
                                             )
-                                            Spacer(modifier = Modifier.height(4.dp))
+                                            Spacer(modifier = Modifier.height(6.dp))
                                             XmpStarRatingRow(
                                                 rating = rating,
                                                 onRatingChange = { rating = it },
@@ -570,8 +605,6 @@ fun XmpMetadataEditorDialog(
                                                 enabled = !isSaving
                                             )
                                         }
-
-                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
                                         // Assigned tags
                                         Column {
@@ -642,7 +675,7 @@ fun XmpMetadataEditorDialog(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .padding(16.dp),
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
                                         horizontalArrangement = Arrangement.spacedBy(16.dp)
                                     ) {
                                         previewPane(
@@ -663,66 +696,23 @@ fun XmpMetadataEditorDialog(
                                         modifier = Modifier
                                             .fillMaxSize()
                                             .verticalScroll(rememberScrollState())
-                                            .padding(16.dp),
-                                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(14.dp)
                                     ) {
                                         if (!isVideo) {
                                             previewPane(Modifier.fillMaxWidth())
+                                        } else {
+                                            Text(
+                                                text = media.name,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         }
                                         editPane(Modifier.fillMaxWidth())
                                     }
                                 }
-                            }
-                        }
-                    }
-                }
-
-                // Footer
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    tonalElevation = 2.dp
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
-                    ) {
-                        if (isSaving) {
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = stringResource(R.string.xmp_saving_metadata),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                        }
-                        if (!saveError.isNullOrBlank()) {
-                            Text(
-                                text = saveError ?: "",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.padding(bottom = 8.dp)
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            TextButton(
-                                onClick = { requestClose() },
-                                enabled = !isSaving
-                            ) {
-                                Text(stringResource(R.string.cancel))
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Button(
-                                onClick = { performSave() },
-                                enabled = !isLoading && loadError == null && !isSaving,
-                                modifier = Modifier.testTag("xmp_editor_save_button")
-                            ) {
-                                Text(stringResource(R.string.xmp_save_button))
                             }
                         }
                     }
@@ -736,13 +726,15 @@ fun XmpMetadataEditorDialog(
 @Composable
 private fun XmpPhotoPreviewPane(
     previewUrl: String,
+    previewCacheKey: String,
+    placeholderCacheKey: String?,
     cookies: String,
     mediaName: String,
     isVideo: Boolean,
     zoomScale: Float,
     panOffset: Offset,
     onZoomChange: (Float) -> Unit,
-    onPanChange: (Offset) -> Unit,
+    onPanOffsetChange: (Offset) -> Unit,
     facesEnabled: Boolean,
     faceProblem: String?,
     regions: List<XmpFaceRegion>,
@@ -772,8 +764,18 @@ private fun XmpPhotoPreviewPane(
     var adjustMode by remember { mutableStateOf<String?>(null) }
     var adjustOriginBox by remember { mutableStateOf<XmpNormalizedFaceBox?>(null) }
     var adjustTotalDeltaPx by remember { mutableStateOf(Offset.Zero) }
-    val request = rememberAuthenticatedImageRequest(url = previewUrl, cookies = cookies)
+    val request = rememberAuthenticatedImageRequest(
+        url = previewUrl,
+        cookies = cookies,
+        cacheKey = previewCacheKey,
+        placeholderMemoryCacheKey = placeholderCacheKey
+    )
     val primaryColor = MaterialTheme.colorScheme.primary
+    val textMeasurer = rememberTextMeasurer()
+    val faceBadgeTextStyle = MaterialTheme.typography.labelSmall.copy(
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold
+    )
     val adjustableBox: XmpNormalizedFaceBox? = when (selectedFace) {
         is SelectedFaceTarget.Draft -> XmpNormalizedFaceBox(
             selectedFace.x,
@@ -791,7 +793,7 @@ private fun XmpPhotoPreviewPane(
     val currentPanOffset by rememberUpdatedState(panOffset)
     val currentShowFaceBoxes by rememberUpdatedState(showFaceBoxes)
     val currentAdjustableBox by rememberUpdatedState(adjustableBox)
-    val currentOnPanChange by rememberUpdatedState(onPanChange)
+    val currentOnPanOffsetChange by rememberUpdatedState(onPanOffsetChange)
     val currentOnDrawDraftFace by rememberUpdatedState(onDrawDraftFace)
     val currentOnAdjustSelectedFaceBox by rememberUpdatedState(onAdjustSelectedFaceBox)
 
@@ -799,486 +801,591 @@ private fun XmpPhotoPreviewPane(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Photo viewport with zoom & interactive face boxes
+        // Unified card containing photo preview, filename bar, and faces toolbar/pills
         Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHighest,
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 220.dp, max = 340.dp)
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            val cw = containerSize.width.toFloat()
-            val ch = containerSize.height.toFloat()
-            val imgW = intrinsicSize?.width?.takeIf { it > 0f } ?: 0f
-            val imgH = intrinsicSize?.height?.takeIf { it > 0f } ?: 0f
-            val fitMetrics = remember(cw, ch, imgW, imgH) {
-                if (cw > 0f && ch > 0f && imgW > 0f && imgH > 0f) {
-                    val s = min(cw / imgW, ch / imgH)
-                    val dw = imgW * s
-                    val dh = imgH * s
-                    floatArrayOf(dw, dh, (cw - dw) / 2f, (ch - dh) / 2f)
-                } else null
-            }
+            Column(modifier = Modifier.fillMaxWidth()) {
+                val cw = containerSize.width.toFloat()
+                val ch = containerSize.height.toFloat()
+                val imgW = intrinsicSize?.width?.takeIf { it.isFinite() && it > 0f } ?: 0f
+                val imgH = intrinsicSize?.height?.takeIf { it.isFinite() && it > 0f } ?: 0f
+                val fitMetrics = remember(cw, ch, imgW, imgH) {
+                    if (cw > 0f && ch > 0f && imgW > 0f && imgH > 0f) {
+                        val s = min(cw / imgW, ch / imgH)
+                        val dw = imgW * s
+                        val dh = imgH * s
+                        floatArrayOf(dw, dh, (cw - dw) / 2f, (ch - dh) / 2f)
+                    } else null
+                }
 
-            val currentFitMetrics by rememberUpdatedState(fitMetrics)
-            val currentCw by rememberUpdatedState(cw)
-            val currentCh by rememberUpdatedState(ch)
+                fun clampPan(raw: Offset, zoom: Float): Offset {
+                    if (zoom <= 1.01f || cw <= 0f || ch <= 0f) return Offset.Zero
+                    val dw = fitMetrics?.get(0) ?: cw
+                    val dh = fitMetrics?.get(1) ?: ch
+                    val maxX = max(0f, (dw * zoom - cw) / 2f)
+                    val maxY = max(0f, (dh * zoom - ch) / 2f)
+                    return Offset(
+                        x = raw.x.takeIf { it.isFinite() }?.coerceIn(-maxX, maxX) ?: 0f,
+                        y = raw.y.takeIf { it.isFinite() }?.coerceIn(-maxY, maxY) ?: 0f
+                    )
+                }
 
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clipToBounds()
-                    .onSizeChanged { containerSize = it }
-                    .pointerInput(Unit) {
-                        val cornerHitPx = 26.dp.toPx()
-                        val boxPadPx = 6.dp.toPx()
-                        detectDragGestures(
-                            onDragStart = { start ->
-                                adjustMode = null
-                                adjustOriginBox = null
-                                adjustTotalDeltaPx = Offset.Zero
-                                if (currentIsAddFaceMode) {
-                                    dragStartPx = start
-                                    dragCurrentPx = start
-                                } else if (currentShowFaceBoxes && currentAdjustableBox != null && currentFitMetrics != null) {
-                                    val fm = currentFitMetrics!!
-                                    val box = currentAdjustableBox!!
-                                    val dw = fm[0]
-                                    val dh = fm[1]
-                                    val ox = fm[2]
-                                    val oy = fm[3]
-                                    val cx = currentCw / 2f
-                                    val cy = currentCh / 2f
-                                    val z = currentZoomScale.coerceAtLeast(1f)
-                                    val ux = ((start.x - cx - currentPanOffset.x) / z) + cx
-                                    val uy = ((start.y - cy - currentPanOffset.y) / z) + cy
-                                    val leftPx = ox + (box.x - box.w / 2f) * dw
-                                    val rightPx = ox + (box.x + box.w / 2f) * dw
-                                    val topPx = oy + (box.y - box.h / 2f) * dh
-                                    val bottomPx = oy + (box.y + box.h / 2f) * dh
-                                    val hitR = cornerHitPx / z
-                                    val corners = listOf(
-                                        "nw" to Offset(leftPx, topPx),
-                                        "ne" to Offset(rightPx, topPx),
-                                        "sw" to Offset(leftPx, bottomPx),
-                                        "se" to Offset(rightPx, bottomPx)
-                                    )
-                                    val hitCorner = corners.minByOrNull { (_, pt) ->
-                                        kotlin.math.hypot((ux - pt.x).toDouble(), (uy - pt.y).toDouble())
-                                    }?.takeIf { (_, pt) ->
-                                        kotlin.math.hypot((ux - pt.x).toDouble(), (uy - pt.y).toDouble()) <= hitR
-                                    }?.first
-                                    if (hitCorner != null) {
-                                        adjustMode = hitCorner
-                                        adjustOriginBox = box
-                                    } else {
-                                        val pad = boxPadPx / z
-                                        if (ux in (leftPx - pad)..(rightPx + pad) && uy in (topPx - pad)..(bottomPx + pad)) {
-                                            adjustMode = "move"
-                                            adjustOriginBox = box
-                                        }
-                                    }
-                                }
-                            },
-                            onDrag = { change, dragAmount ->
-                                val activeAdjustMode = adjustMode
-                                val origin = adjustOriginBox
-                                val fm = currentFitMetrics
-                                if (currentIsAddFaceMode) {
-                                    change.consume()
-                                    dragCurrentPx = (dragCurrentPx ?: change.position) + dragAmount
-                                } else if (activeAdjustMode != null && origin != null && fm != null) {
-                                    change.consume()
-                                    adjustTotalDeltaPx += dragAmount
-                                    val z = currentZoomScale.coerceAtLeast(1f)
-                                    val dxNorm = adjustTotalDeltaPx.x / (fm[0] * z)
-                                    val dyNorm = adjustTotalDeltaPx.y / (fm[1] * z)
-                                    val adjusted = XmpEditorHelper.adjustFaceBox(
-                                        x = origin.x,
-                                        y = origin.y,
-                                        w = origin.w,
-                                        h = origin.h,
-                                        mode = activeAdjustMode,
-                                        dxNorm = dxNorm,
-                                        dyNorm = dyNorm
-                                    )
-                                    currentOnAdjustSelectedFaceBox(adjusted)
-                                } else if (currentZoomScale > 1f) {
-                                    change.consume()
-                                    currentOnPanChange(dragAmount)
-                                }
-                            },
-                            onDragEnd = {
-                                val fm = currentFitMetrics
-                                if (currentIsAddFaceMode && fm != null) {
-                                    val s = dragStartPx
-                                    val e = dragCurrentPx
-                                    if (s != null && e != null) {
+                LaunchedEffect(zoomScale, cw, ch, fitMetrics) {
+                    val clamped = clampPan(panOffset, zoomScale)
+                    if (clamped != panOffset) {
+                        onPanOffsetChange(clamped)
+                    }
+                }
+
+                val currentFitMetrics by rememberUpdatedState(fitMetrics)
+                val currentCw by rememberUpdatedState(cw)
+                val currentCh by rememberUpdatedState(ch)
+
+                // Photo viewport with zoom & interactive face boxes
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 210.dp, max = 300.dp)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                        .clipToBounds()
+                        .onSizeChanged { containerSize = it }
+                        .pointerInput(Unit) {
+                            val cornerHitPx = 26.dp.toPx()
+                            val boxPadPx = 6.dp.toPx()
+                            detectDragGestures(
+                                onDragStart = { start ->
+                                    adjustMode = null
+                                    adjustOriginBox = null
+                                    adjustTotalDeltaPx = Offset.Zero
+                                    if (currentIsAddFaceMode) {
+                                        dragStartPx = start
+                                        dragCurrentPx = start
+                                    } else if (currentShowFaceBoxes && currentAdjustableBox != null && currentFitMetrics != null) {
+                                        val fm = currentFitMetrics!!
+                                        val box = currentAdjustableBox!!
                                         val dw = fm[0]
                                         val dh = fm[1]
                                         val ox = fm[2]
                                         val oy = fm[3]
-                                        val nx1 = ((s.x - ox) / dw).coerceIn(0f, 1f)
-                                        val ny1 = ((s.y - oy) / dh).coerceIn(0f, 1f)
-                                        val nx2 = ((e.x - ox) / dw).coerceIn(0f, 1f)
-                                        val ny2 = ((e.y - oy) / dh).coerceIn(0f, 1f)
-                                        val w = abs(nx2 - nx1)
-                                        val h = abs(ny2 - ny1)
-                                        if (w >= 0.025f && h >= 0.025f) {
-                                            currentOnDrawDraftFace((nx1 + nx2) / 2f, (ny1 + ny2) / 2f, w, h)
+                                        val cx = currentCw / 2f
+                                        val cy = currentCh / 2f
+                                        val z = currentZoomScale.coerceAtLeast(1f)
+                                        val ux = ((start.x - cx - currentPanOffset.x) / z) + cx
+                                        val uy = ((start.y - cy - currentPanOffset.y) / z) + cy
+                                        val leftPx = ox + (box.x - box.w / 2f) * dw
+                                        val rightPx = ox + (box.x + box.w / 2f) * dw
+                                        val topPx = oy + (box.y - box.h / 2f) * dh
+                                        val bottomPx = oy + (box.y + box.h / 2f) * dh
+                                        val hitR = cornerHitPx / z
+                                        val corners = listOf(
+                                            "nw" to Offset(leftPx, topPx),
+                                            "ne" to Offset(rightPx, topPx),
+                                            "sw" to Offset(leftPx, bottomPx),
+                                            "se" to Offset(rightPx, bottomPx)
+                                        )
+                                        val hitCorner = corners.minByOrNull { (_, pt) ->
+                                            kotlin.math.hypot((ux - pt.x).toDouble(), (uy - pt.y).toDouble())
+                                        }?.takeIf { (_, pt) ->
+                                            kotlin.math.hypot((ux - pt.x).toDouble(), (uy - pt.y).toDouble()) <= hitR
+                                        }?.first
+                                        if (hitCorner != null) {
+                                            adjustMode = hitCorner
+                                            adjustOriginBox = box
+                                        } else {
+                                            val pad = boxPadPx / z
+                                            if (ux in (leftPx - pad)..(rightPx + pad) && uy in (topPx - pad)..(bottomPx + pad)) {
+                                                adjustMode = "move"
+                                                adjustOriginBox = box
+                                            }
                                         }
                                     }
+                                },
+                                onDrag = { change, dragAmount ->
+                                    val activeAdjustMode = adjustMode
+                                    val origin = adjustOriginBox
+                                    val fm = currentFitMetrics
+                                    if (currentIsAddFaceMode) {
+                                        change.consume()
+                                        dragCurrentPx = (dragCurrentPx ?: change.position) + dragAmount
+                                    } else if (activeAdjustMode != null && origin != null && fm != null) {
+                                        change.consume()
+                                        adjustTotalDeltaPx += dragAmount
+                                        val z = currentZoomScale.coerceAtLeast(1f)
+                                        val dxNorm = adjustTotalDeltaPx.x / (fm[0] * z)
+                                        val dyNorm = adjustTotalDeltaPx.y / (fm[1] * z)
+                                        val adjusted = XmpEditorHelper.adjustFaceBox(
+                                            x = origin.x,
+                                            y = origin.y,
+                                            w = origin.w,
+                                            h = origin.h,
+                                            mode = activeAdjustMode,
+                                            dxNorm = dxNorm,
+                                            dyNorm = dyNorm
+                                        )
+                                        currentOnAdjustSelectedFaceBox(adjusted)
+                                    } else if (currentZoomScale > 1f) {
+                                        change.consume()
+                                        val fm = currentFitMetrics
+                                        val z = currentZoomScale.coerceAtLeast(1f)
+                                        val dw = fm?.get(0) ?: currentCw
+                                        val dh = fm?.get(1) ?: currentCh
+                                        val maxX = max(0f, (dw * z - currentCw) / 2f)
+                                        val maxY = max(0f, (dh * z - currentCh) / 2f)
+                                        val cur = currentPanOffset
+                                        currentOnPanOffsetChange(
+                                            Offset(
+                                                x = (cur.x + dragAmount.x).coerceIn(-maxX, maxX),
+                                                y = (cur.y + dragAmount.y).coerceIn(-maxY, maxY)
+                                            )
+                                        )
+                                    }
+                                },
+                                onDragEnd = {
+                                    val fm = currentFitMetrics
+                                    if (currentIsAddFaceMode && fm != null) {
+                                        val s = dragStartPx
+                                        val e = dragCurrentPx
+                                        if (s != null && e != null) {
+                                            val dw = fm[0]
+                                            val dh = fm[1]
+                                            val ox = fm[2]
+                                            val oy = fm[3]
+                                            val z = currentZoomScale.coerceAtLeast(1f)
+                                            val cx = currentCw / 2f
+                                            val cy = currentCh / 2f
+                                            val sx = ((s.x - cx - currentPanOffset.x) / z) + cx
+                                            val sy = ((s.y - cy - currentPanOffset.y) / z) + cy
+                                            val ex = ((e.x - cx - currentPanOffset.x) / z) + cx
+                                            val ey = ((e.y - cy - currentPanOffset.y) / z) + cy
+                                            val nx1 = ((sx - ox) / dw).coerceIn(0f, 1f)
+                                            val ny1 = ((sy - oy) / dh).coerceIn(0f, 1f)
+                                            val nx2 = ((ex - ox) / dw).coerceIn(0f, 1f)
+                                            val ny2 = ((ey - oy) / dh).coerceIn(0f, 1f)
+                                            val w = abs(nx2 - nx1)
+                                            val h = abs(ny2 - ny1)
+                                            if (w >= 0.025f && h >= 0.025f) {
+                                                currentOnDrawDraftFace((nx1 + nx2) / 2f, (ny1 + ny2) / 2f, w, h)
+                                            }
+                                        }
+                                    }
+                                    dragStartPx = null
+                                    dragCurrentPx = null
+                                    adjustMode = null
+                                    adjustOriginBox = null
+                                    adjustTotalDeltaPx = Offset.Zero
+                                },
+                                onDragCancel = {
+                                    dragStartPx = null
+                                    dragCurrentPx = null
+                                    adjustMode = null
+                                    adjustOriginBox = null
+                                    adjustTotalDeltaPx = Offset.Zero
                                 }
-                                dragStartPx = null
-                                dragCurrentPx = null
-                                adjustMode = null
-                                adjustOriginBox = null
-                                adjustTotalDeltaPx = Offset.Zero
-                            },
-                            onDragCancel = {
-                                dragStartPx = null
-                                dragCurrentPx = null
-                                adjustMode = null
-                                adjustOriginBox = null
-                                adjustTotalDeltaPx = Offset.Zero
+                            )
+                        }
+                        .pointerInput(showFaceBoxes, regions, suggestions, fitMetrics, zoomScale, panOffset, isAddFaceMode) {
+                            detectTapGestures { tap ->
+                                if (isAddFaceMode || !showFaceBoxes || fitMetrics == null) return@detectTapGestures
+                                val dw = fitMetrics[0]
+                                val dh = fitMetrics[1]
+                                val ox = fitMetrics[2]
+                                val oy = fitMetrics[3]
+                                val cx = cw / 2f
+                                val cy = ch / 2f
+                                val unscaledX = ((tap.x - cx - panOffset.x) / zoomScale) + cx
+                                val unscaledY = ((tap.y - cy - panOffset.y) / zoomScale) + cy
+                                val nx = (unscaledX - ox) / dw
+                                val ny = (unscaledY - oy) / dh
+                                if (nx !in 0f..1f || ny !in 0f..1f) return@detectTapGestures
+
+                                val hitRegionIdx = regions.indexOfFirst { r ->
+                                    nx in (r.x - r.w / 2f)..(r.x + r.w / 2f) &&
+                                        ny in (r.y - r.h / 2f)..(r.y + r.h / 2f)
+                                }
+                                if (hitRegionIdx >= 0) {
+                                    onSelectFace(SelectedFaceTarget.Region(hitRegionIdx))
+                                    return@detectTapGestures
+                                }
+                                val hitSug = suggestions.firstOrNull { s ->
+                                    nx in (s.x - s.w / 2f)..(s.x + s.w / 2f) &&
+                                        ny in (s.y - s.h / 2f)..(s.y + s.h / 2f)
+                                }
+                                if (hitSug != null) {
+                                    onSelectFace(SelectedFaceTarget.Suggestion(hitSug.id))
+                                }
                             }
+                        }
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = zoomScale
+                                scaleY = zoomScale
+                                translationX = panOffset.x
+                                translationY = panOffset.y
+                            }
+                    ) {
+                        AsyncImage(
+                            model = request,
+                            contentDescription = mediaName,
+                            contentScale = ContentScale.Fit,
+                            onSuccess = { state ->
+                                val sz = state.painter.intrinsicSize
+                                if (sz.width > 0f && sz.height > 0f) intrinsicSize = sz
+                            },
+                            modifier = Modifier.fillMaxSize()
                         )
-                    }
-                    .pointerInput(showFaceBoxes, regions, suggestions, fitMetrics, zoomScale, panOffset, isAddFaceMode) {
-                        detectTapGestures { tap ->
-                            if (isAddFaceMode || !showFaceBoxes || fitMetrics == null) return@detectTapGestures
+
+                        if (showFaceBoxes && fitMetrics != null) {
                             val dw = fitMetrics[0]
                             val dh = fitMetrics[1]
                             val ox = fitMetrics[2]
                             val oy = fitMetrics[3]
-                            val cx = cw / 2f
-                            val cy = ch / 2f
-                            val unscaledX = ((tap.x - cx - panOffset.x) / zoomScale) + cx
-                            val unscaledY = ((tap.y - cy - panOffset.y) / zoomScale) + cy
-                            val nx = (unscaledX - ox) / dw
-                            val ny = (unscaledY - oy) / dh
-                            if (nx !in 0f..1f || ny !in 0f..1f) return@detectTapGestures
-
-                            val hitRegionIdx = regions.indexOfFirst { r ->
-                                nx in (r.x - r.w / 2f)..(r.x + r.w / 2f) &&
-                                    ny in (r.y - r.h / 2f)..(r.y + r.h / 2f)
-                            }
-                            if (hitRegionIdx >= 0) {
-                                onSelectFace(SelectedFaceTarget.Region(hitRegionIdx))
-                                return@detectTapGestures
-                            }
-                            val hitSug = suggestions.firstOrNull { s ->
-                                nx in (s.x - s.w / 2f)..(s.x + s.w / 2f) &&
-                                    ny in (s.y - s.h / 2f)..(s.y + s.h / 2f)
-                            }
-                            if (hitSug != null) {
-                                onSelectFace(SelectedFaceTarget.Suggestion(hitSug.id))
-                            }
-                        }
-                    }
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = zoomScale
-                            scaleY = zoomScale
-                            translationX = panOffset.x
-                            translationY = panOffset.y
-                        }
-                ) {
-                    AsyncImage(
-                        model = request,
-                        contentDescription = mediaName,
-                        contentScale = ContentScale.Fit,
-                        onSuccess = { state ->
-                            val sz = state.painter.intrinsicSize
-                            if (sz.width > 0f && sz.height > 0f) intrinsicSize = sz
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
-
-                    if (showFaceBoxes && fitMetrics != null) {
-                        val dw = fitMetrics[0]
-                        val dh = fitMetrics[1]
-                        val ox = fitMetrics[2]
-                        val oy = fitMetrics[3]
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            val dash = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
-                            regions.forEachIndexed { idx, r ->
-                                val selected = selectedFace is SelectedFaceTarget.Region && selectedFace.index == idx
-                                val color = if (r.unsaved) XmpUnsavedGreenColor else primaryColor
-                                val bw = r.w * dw
-                                val bh = r.h * dh
-                                drawRect(
-                                    color = color,
-                                    topLeft = Offset(ox + (r.x - r.w / 2f) * dw, oy + (r.y - r.h / 2f) * dh),
-                                    size = Size(bw, bh),
-                                    style = Stroke(width = (if (selected) 3.5.dp else 2.2.dp).toPx())
-                                )
-                            }
-                            suggestions.forEach { s ->
-                                val selected = selectedFace is SelectedFaceTarget.Suggestion && selectedFace.id == s.id
-                                val color = if (!s.suggestedName.isNullOrBlank()) XmpSuggestionAmberColor else Color.White.copy(alpha = 0.85f)
-                                val bw = s.w * dw
-                                val bh = s.h * dh
-                                drawRect(
-                                    color = color,
-                                    topLeft = Offset(ox + (s.x - s.w / 2f) * dw, oy + (s.y - s.h / 2f) * dh),
-                                    size = Size(bw, bh),
-                                    style = Stroke(width = (if (selected) 3.5.dp else 2.2.dp).toPx(), pathEffect = dash)
-                                )
-                            }
-                            if (selectedFace is SelectedFaceTarget.Draft) {
-                                drawRect(
-                                    color = XmpUnsavedGreenColor,
-                                    topLeft = Offset(
-                                        ox + (selectedFace.x - selectedFace.w / 2f) * dw,
-                                        oy + (selectedFace.y - selectedFace.h / 2f) * dh
-                                    ),
-                                    size = Size(selectedFace.w * dw, selectedFace.h * dh),
-                                    style = Stroke(width = 3.dp.toPx(), pathEffect = dash)
-                                )
-                            }
-                            // Draw corner resize handles on the selected newly-drawn / unsaved face box
-                            if (adjustableBox != null) {
-                                val leftPx = ox + (adjustableBox.x - adjustableBox.w / 2f) * dw
-                                val rightPx = ox + (adjustableBox.x + adjustableBox.w / 2f) * dw
-                                val topPx = oy + (adjustableBox.y - adjustableBox.h / 2f) * dh
-                                val bottomPx = oy + (adjustableBox.y + adjustableBox.h / 2f) * dh
-                                val handleRadius = (6.dp.toPx() / zoomScale.coerceAtLeast(1f))
-                                val ringWidth = (2.dp.toPx() / zoomScale.coerceAtLeast(1f))
-                                listOf(
-                                    Offset(leftPx, topPx),
-                                    Offset(rightPx, topPx),
-                                    Offset(leftPx, bottomPx),
-                                    Offset(rightPx, bottomPx)
-                                ).forEach { center ->
-                                    drawCircle(color = Color.White, radius = handleRadius + ringWidth, center = center)
-                                    drawCircle(color = XmpUnsavedGreenColor, radius = handleRadius, center = center)
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val dash = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
+                                val padH = 6.dp.toPx()
+                                val padV = 2.dp.toPx()
+                                val pillRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+                                val maxBadgeTextWidth = ((dw - padH * 2f).roundToInt()).coerceAtLeast(1)
+                                regions.forEachIndexed { idx, r ->
+                                    if (!r.x.isFinite() || !r.y.isFinite() || !r.w.isFinite() || !r.h.isFinite()) {
+                                        return@forEachIndexed
+                                    }
+                                    val selected = selectedFace is SelectedFaceTarget.Region && selectedFace.index == idx
+                                    val color = if (r.unsaved) XmpUnsavedGreenColor else primaryColor
+                                    val bw = r.w.coerceIn(0.001f, 1f) * dw
+                                    val bh = r.h.coerceIn(0.001f, 1f) * dh
+                                    drawRect(
+                                        color = color,
+                                        topLeft = Offset(ox + (r.x - r.w / 2f) * dw, oy + (r.y - r.h / 2f) * dh),
+                                        size = Size(bw, bh),
+                                        style = Stroke(width = (if (selected) 3.5.dp else 2.2.dp).toPx())
+                                    )
+                                    if (r.name.isNotBlank()) {
+                                        val measured = textMeasurer.measure(
+                                            text = r.name,
+                                            style = faceBadgeTextStyle,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            constraints = Constraints(maxWidth = maxBadgeTextWidth)
+                                        )
+                                        val pillW = measured.size.width + padH * 2f
+                                        val pillH = measured.size.height + padV * 2f
+                                        val pillX = (ox + r.x * dw - pillW / 2f)
+                                            .coerceIn(ox, (ox + dw - pillW).coerceAtLeast(ox))
+                                        val pillY = (oy + (r.y + r.h / 2f) * dh + 3.dp.toPx())
+                                            .coerceIn(oy, (oy + dh - pillH).coerceAtLeast(oy))
+                                        drawRoundRect(
+                                            color = color,
+                                            topLeft = Offset(pillX, pillY),
+                                            size = Size(pillW, pillH),
+                                            cornerRadius = pillRadius
+                                        )
+                                        drawText(
+                                            textLayoutResult = measured,
+                                            color = Color.White,
+                                            topLeft = Offset(pillX + padH, pillY + padV)
+                                        )
+                                    }
+                                }
+                                suggestions.forEach { s ->
+                                    if (!s.x.isFinite() || !s.y.isFinite() || !s.w.isFinite() || !s.h.isFinite()) {
+                                        return@forEach
+                                    }
+                                    val selected = selectedFace is SelectedFaceTarget.Suggestion && selectedFace.id == s.id
+                                    val color = if (!s.suggestedName.isNullOrBlank()) XmpSuggestionAmberColor else Color.White.copy(alpha = 0.85f)
+                                    val bw = s.w.coerceIn(0.001f, 1f) * dw
+                                    val bh = s.h.coerceIn(0.001f, 1f) * dh
+                                    drawRect(
+                                        color = color,
+                                        topLeft = Offset(ox + (s.x - s.w / 2f) * dw, oy + (s.y - s.h / 2f) * dh),
+                                        size = Size(bw, bh),
+                                        style = Stroke(width = (if (selected) 3.5.dp else 2.2.dp).toPx(), pathEffect = dash)
+                                    )
+                                    if (!s.suggestedName.isNullOrBlank()) {
+                                        val measured = textMeasurer.measure(
+                                            text = s.suggestedName,
+                                            style = faceBadgeTextStyle,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            constraints = Constraints(maxWidth = maxBadgeTextWidth)
+                                        )
+                                        val pillW = measured.size.width + padH * 2f
+                                        val pillH = measured.size.height + padV * 2f
+                                        val pillX = (ox + s.x * dw - pillW / 2f)
+                                            .coerceIn(ox, (ox + dw - pillW).coerceAtLeast(ox))
+                                        val pillY = (oy + (s.y + s.h / 2f) * dh + 3.dp.toPx())
+                                            .coerceIn(oy, (oy + dh - pillH).coerceAtLeast(oy))
+                                        drawRoundRect(
+                                            color = XmpSuggestionAmberColor,
+                                            topLeft = Offset(pillX, pillY),
+                                            size = Size(pillW, pillH),
+                                            cornerRadius = pillRadius
+                                        )
+                                        drawText(
+                                            textLayoutResult = measured,
+                                            color = Color.Black,
+                                            topLeft = Offset(pillX + padH, pillY + padV)
+                                        )
+                                    }
+                                }
+                                if (selectedFace is SelectedFaceTarget.Draft) {
+                                    drawRect(
+                                        color = XmpUnsavedGreenColor,
+                                        topLeft = Offset(
+                                            ox + (selectedFace.x - selectedFace.w / 2f) * dw,
+                                            oy + (selectedFace.y - selectedFace.h / 2f) * dh
+                                        ),
+                                        size = Size(selectedFace.w * dw, selectedFace.h * dh),
+                                        style = Stroke(width = 3.dp.toPx(), pathEffect = dash)
+                                    )
+                                }
+                                if (adjustableBox != null) {
+                                    val leftPx = ox + (adjustableBox.x - adjustableBox.w / 2f) * dw
+                                    val rightPx = ox + (adjustableBox.x + adjustableBox.w / 2f) * dw
+                                    val topPx = oy + (adjustableBox.y - adjustableBox.h / 2f) * dh
+                                    val bottomPx = oy + (adjustableBox.y + adjustableBox.h / 2f) * dh
+                                    val handleRadius = (6.dp.toPx() / zoomScale.coerceAtLeast(1f))
+                                    val ringWidth = (2.dp.toPx() / zoomScale.coerceAtLeast(1f))
+                                    listOf(
+                                        Offset(leftPx, topPx),
+                                        Offset(rightPx, topPx),
+                                        Offset(leftPx, bottomPx),
+                                        Offset(rightPx, bottomPx)
+                                    ).forEach { center ->
+                                        drawCircle(color = Color.White, radius = handleRadius + ringWidth, center = center)
+                                        drawCircle(color = XmpUnsavedGreenColor, radius = handleRadius, center = center)
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                // Live drag rectangle while drawing new face
-                if (isAddFaceMode && dragStartPx != null && dragCurrentPx != null) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val s = dragStartPx!!
-                        val e = dragCurrentPx!!
-                        val left = min(s.x, e.x)
-                        val top = min(s.y, e.y)
-                        val w = abs(e.x - s.x)
-                        val h = abs(e.y - s.y)
-                        drawRect(
-                            color = XmpUnsavedGreenColor.copy(alpha = 0.18f),
-                            topLeft = Offset(left, top),
-                            size = Size(w, h)
-                        )
-                        drawRect(
-                            color = XmpUnsavedGreenColor,
-                            topLeft = Offset(left, top),
-                            size = Size(w, h),
-                            style = Stroke(width = 2.5.dp.toPx())
-                        )
-                    }
-                }
-
-                // Zoom controls overlay (bottom-end)
-                if (!isVideo) {
-                    Surface(
-                        color = Color.Black.copy(alpha = 0.62f),
-                        shape = RoundedCornerShape(999.dp),
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(8.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(
-                                onClick = { onZoomChange(zoomScale - 0.5f) },
-                                enabled = zoomScale > 1f
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Remove,
-                                    contentDescription = stringResource(R.string.xmp_zoom_out_cd),
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            Text(
-                                text = "${(zoomScale * 100).roundToInt()}%",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White,
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .clickable { onZoomChange(1f) }
-                                    .padding(horizontal = 4.dp)
+                    // Live drag rectangle while drawing new face
+                    if (isAddFaceMode && dragStartPx != null && dragCurrentPx != null) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val s = dragStartPx!!
+                            val e = dragCurrentPx!!
+                            val left = min(s.x, e.x)
+                            val top = min(s.y, e.y)
+                            val w = abs(e.x - s.x)
+                            val h = abs(e.y - s.y)
+                            drawRect(
+                                color = XmpUnsavedGreenColor.copy(alpha = 0.18f),
+                                topLeft = Offset(left, top),
+                                size = Size(w, h)
                             )
-                            IconButton(
-                                onClick = { onZoomChange(zoomScale + 0.5f) },
-                                enabled = zoomScale < 4f
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Add,
-                                    contentDescription = stringResource(R.string.xmp_zoom_in_cd),
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp)
+                            drawRect(
+                                color = XmpUnsavedGreenColor,
+                                topLeft = Offset(left, top),
+                                size = Size(w, h),
+                                style = Stroke(width = 2.5.dp.toPx())
+                            )
+                        }
+                    }
+
+                    // Zoom controls overlay (bottom-end)
+                    if (!isVideo) {
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.68f),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(8.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = { onZoomChange(zoomScale - 0.5f) },
+                                    enabled = zoomScale > 1f
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Remove,
+                                        contentDescription = stringResource(R.string.xmp_zoom_out_cd),
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Text(
+                                    text = "${(zoomScale * 100).roundToInt()}%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clickable { onZoomChange(1f) }
+                                        .padding(horizontal = 4.dp)
                                 )
+                                IconButton(
+                                    onClick = { onZoomChange(zoomScale + 0.5f) },
+                                    enabled = zoomScale < 4f
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = stringResource(R.string.xmp_zoom_in_cd),
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
+                        }
+                    }
+
+                    if (isAddFaceMode) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(8.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.xmp_faces_add_hint),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
                         }
                     }
                 }
 
-                if (isAddFaceMode) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
-                        shape = RoundedCornerShape(999.dp),
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+
+                // Filename strip directly under photo
+                Text(
+                    text = mediaName,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 9.dp)
+                )
+
+                // Faces toolbar + person pills (only for photos)
+                if (!isVideo && (facesEnabled || regions.isNotEmpty() || suggestions.isNotEmpty())) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                    Column(
                         modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(8.dp)
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        val summaryText = buildString {
+                            if (regions.isEmpty() && suggestions.isEmpty()) {
+                                append(stringResource(R.string.xmp_faces_none))
+                            } else {
+                                if (regions.isNotEmpty()) {
+                                    append(stringResource(R.string.xmp_faces_summary_confirmed, regions.size))
+                                }
+                                if (suggestions.isNotEmpty()) {
+                                    if (isNotEmpty()) append(" · ")
+                                    append(stringResource(R.string.xmp_faces_summary_suggestions, suggestions.size))
+                                }
+                            }
+                        }
                         Text(
-                            text = stringResource(R.string.xmp_faces_add_hint),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            text = summaryText,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("xmp_faces_toolbar_row"),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            XmpCompactToolbarButton(
+                                text = stringResource(
+                                    if (showFaceBoxes) R.string.xmp_faces_hide_boxes else R.string.xmp_faces_show_boxes
+                                ),
+                                selected = !showFaceBoxes,
+                                onClick = onToggleBoxes,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("xmp_faces_toggle_boxes_button")
+                            )
+                            XmpCompactToolbarButton(
+                                text = stringResource(
+                                    if (isAddFaceMode) R.string.xmp_faces_add_active else R.string.xmp_faces_add
+                                ),
+                                selected = isAddFaceMode,
+                                onClick = onToggleAddFace,
+                                modifier = Modifier
+                                    .weight(0.82f)
+                                    .testTag("xmp_faces_add_button")
+                            )
+                            if (facesEnabled) {
+                                XmpCompactToolbarButton(
+                                    text = stringResource(
+                                        if (isRescanning) R.string.xmp_faces_rescanning else R.string.xmp_faces_rescan
+                                    ),
+                                    selected = false,
+                                    enabled = !isRescanning,
+                                    onClick = onRescanFaces,
+                                    modifier = Modifier
+                                        .weight(1.25f)
+                                        .testTag("xmp_faces_rescan_button")
+                                )
+                            }
+                        }
+
+                        if (!faceProblem.isNullOrBlank()) {
+                            Text(
+                                text = faceProblem,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+
+                        if (regions.isNotEmpty() || suggestions.isNotEmpty()) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                regions.forEachIndexed { idx, r ->
+                                    val isSelected = selectedFace is SelectedFaceTarget.Region && selectedFace.index == idx
+                                    XmpFacePersonPill(
+                                        label = r.name.ifBlank { "?" },
+                                        selected = isSelected,
+                                        isSuggestion = false,
+                                        onClick = { onSelectFace(SelectedFaceTarget.Region(idx)) },
+                                        modifier = Modifier.testTag("xmp_face_pill_region_$idx")
+                                    )
+                                }
+                                suggestions.forEach { s ->
+                                    val isSelected = selectedFace is SelectedFaceTarget.Suggestion && selectedFace.id == s.id
+                                    val label = if (!s.suggestedName.isNullOrBlank()) {
+                                        "${s.suggestedName} · ${(s.confidence * 100).roundToInt()}%"
+                                    } else {
+                                        "?"
+                                    }
+                                    XmpFacePersonPill(
+                                        label = label,
+                                        selected = isSelected,
+                                        isSuggestion = true,
+                                        onClick = { onSelectFace(SelectedFaceTarget.Suggestion(s.id)) },
+                                        modifier = Modifier.testTag("xmp_face_pill_suggestion_${s.id}")
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
 
-        // Face toolbar (only for photos)
-        if (!isVideo && (facesEnabled || regions.isNotEmpty() || suggestions.isNotEmpty())) {
-            val summaryText = buildString {
-                if (regions.isEmpty() && suggestions.isEmpty()) {
-                    append(stringResource(R.string.xmp_faces_none))
-                } else {
-                    if (regions.isNotEmpty()) {
-                        append(stringResource(R.string.xmp_faces_summary_confirmed, regions.size))
-                    }
-                    if (suggestions.isNotEmpty()) {
-                        if (isNotEmpty()) append(" · ")
-                        append(stringResource(R.string.xmp_faces_summary_suggestions, suggestions.size))
-                    }
-                }
-            }
-            Text(
-                text = summaryText,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                FilterChip(
-                    selected = showFaceBoxes,
-                    onClick = onToggleBoxes,
-                    label = {
-                        Text(
-                            stringResource(
-                                if (showFaceBoxes) R.string.xmp_faces_hide_boxes else R.string.xmp_faces_show_boxes
-                            )
-                        )
-                    }
-                )
-                FilterChip(
-                    selected = isAddFaceMode,
-                    onClick = onToggleAddFace,
-                    label = {
-                        Text(
-                            stringResource(
-                                if (isAddFaceMode) R.string.xmp_faces_add_active else R.string.xmp_faces_add
-                            )
-                        )
-                    }
-                )
-                if (facesEnabled) {
-                    AssistChip(
-                        onClick = onRescanFaces,
-                        enabled = !isRescanning,
-                        label = {
-                            Text(
-                                stringResource(
-                                    if (isRescanning) R.string.xmp_faces_rescanning else R.string.xmp_faces_rescan
-                                )
-                            )
-                        },
-                        leadingIcon = {
-                            if (isRescanning) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(14.dp),
-                                    strokeWidth = 2.dp
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Default.Refresh,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-                    )
-                }
-            }
-
-            if (!faceProblem.isNullOrBlank()) {
-                Text(
-                    text = faceProblem,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
-                )
-            }
-
-            // Face selection chips for easy mobile access
-            if (regions.isNotEmpty() || suggestions.isNotEmpty()) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    regions.forEachIndexed { idx, r ->
-                        val isSelected = selectedFace is SelectedFaceTarget.Region && selectedFace.index == idx
-                        FilterChip(
-                            selected = isSelected,
-                            onClick = { onSelectFace(SelectedFaceTarget.Region(idx)) },
-                            label = { Text(r.name.ifBlank { "?" }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.Person,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        )
-                    }
-                    suggestions.forEach { s ->
-                        val isSelected = selectedFace is SelectedFaceTarget.Suggestion && selectedFace.id == s.id
-                        val label = if (!s.suggestedName.isNullOrBlank()) {
-                            "${s.suggestedName} · ${(s.confidence * 100).roundToInt()}%"
-                        } else {
-                            "?"
-                        }
-                        FilterChip(
-                            selected = isSelected,
-                            onClick = { onSelectFace(SelectedFaceTarget.Suggestion(s.id)) },
-                            label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.Face,
-                                    contentDescription = null,
-                                    tint = XmpSuggestionAmberColor,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        )
-                    }
-                }
-            }
-
-            // Selected Face Editor Card
+        // Selected Face Editor Card (when a face box or pill is tapped)
             if (selectedFace != null) {
                 val activeRegion = (selectedFace as? SelectedFaceTarget.Region)?.let { regions.getOrNull(it.index) }
                 val activeSuggestion = (selectedFace as? SelectedFaceTarget.Suggestion)?.let { t ->
@@ -1424,6 +1531,121 @@ private fun XmpPhotoPreviewPane(
                     }
                 }
             }
+    }
+}
+
+@Composable
+private fun XmpCompactToolbarButton(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    Box(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = if (selected) {
+                MaterialTheme.colorScheme.primaryContainer
+            } else {
+                MaterialTheme.colorScheme.surfaceContainer
+            },
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant
+                }
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(34.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.padding(horizontal = 6.dp)
+            ) {
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = when {
+                        !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
+                        selected -> MaterialTheme.colorScheme.onPrimaryContainer
+                        else -> MaterialTheme.colorScheme.onSurface
+                    },
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
+                )
+            }
         }
     }
 }
+
+@Composable
+private fun XmpFacePersonPill(
+    label: String,
+    selected: Boolean,
+    isSuggestion: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val containerColor = when {
+        selected && isSuggestion -> XmpSuggestionAmberColor.copy(alpha = 0.25f)
+        selected -> MaterialTheme.colorScheme.primaryContainer
+        isSuggestion -> XmpSuggestionAmberColor.copy(alpha = 0.14f)
+        else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+    }
+    val borderColor = when {
+        isSuggestion -> XmpSuggestionAmberColor
+        selected -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+    }
+    val textColor = when {
+        isSuggestion -> MaterialTheme.colorScheme.onSurface
+        else -> MaterialTheme.colorScheme.onPrimaryContainer
+    }
+    Box(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = containerColor,
+            border = BorderStroke(1.dp, borderColor),
+            modifier = Modifier.height(30.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.padding(horizontal = 12.dp)
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = textColor,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
