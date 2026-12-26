@@ -65,12 +65,13 @@ object AppImageLoaderFactory {
             .respectCacheHeaders(false)
             .okHttpClient {
                 val dispatcher = Dispatcher().apply {
-                    maxRequests = if (isLegacyOrLowRamTv) 12 else 24
-                    maxRequestsPerHost = if (isLegacyOrLowRamTv) 4 else 8
+                    maxRequests = if (isLegacyOrLowRamTv) 12 else 32
+                    maxRequestsPerHost = if (isLegacyOrLowRamTv) 4 else 12
                 }
                 val builder = OkHttpClient.Builder()
                     .dispatcher(dispatcher)
-                    .connectionPool(ConnectionPool(if (isLegacyOrLowRamTv) 6 else 10, 2, TimeUnit.MINUTES))
+                    .connectionPool(ConnectionPool(if (isLegacyOrLowRamTv) 6 else 12, 3, TimeUnit.MINUTES))
+                    .retryOnConnectionFailure(true)
                     .connectTimeout(15, TimeUnit.SECONDS)
                     .readTimeout(25, TimeUnit.SECONDS)
 

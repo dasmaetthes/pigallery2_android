@@ -1,0 +1,347 @@
+package com.example
+
+import android.app.Application
+import android.content.Context
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.PiGalleryApi
+import com.example.data.PreferencesManager
+import com.example.data.SmartSearchExtensionHelper
+import com.example.ui.GalleryViewModel
+import com.example.ui.SearchSuggestionsOverlay
+import com.example.ui.SettingsTabContent
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class SmartSearchExtensionTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private lateinit var context: Context
+    private lateinit var prefs: PreferencesManager
+    private lateinit var api: PiGalleryApi
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        prefs = PreferencesManager(context)
+        prefs.clear()
+        api = PiGalleryApi(context)
+    }
+
+    @Test
+    fun `inspectExtensionConfig detects installed extension and respects explicit disabled flag`() {
+        val enabledUiConfig = mapOf(
+            "extensions" to mapOf(
+                "pigallery2-smart-search-extension" to mapOf(
+                    "enabled" to true,
+                    "searchEndpoint" to "/pgapi/extension/pigallery2-smart-search-extension/search"
+                )
+            )
+        )
+        val detected = SmartSearchExtensionHelper.inspectExtensionConfig(enabledUiConfig)
+        assertNotNull(detected)
+        assertTrue(detected!!.installed)
+        assertEquals("pigallery2-smart-search-extension", detected.extensionId)
+        assertEquals("/pgapi/extension/pigallery2-smart-search-extension/search", detected.searchEndpoint)
+
+        val disabledUiConfig = mapOf(
+            "Extensions" to mapOf(
+                "extensions" to mapOf(
+                    "smart-search" to mapOf("enabled" to false)
+                )
+            )
+        )
+        val disabled = SmartSearchExtensionHelper.inspectExtensionConfig(disabledUiConfig)
+        assertNotNull(disabled)
+        assertFalse(disabled!!.installed)
+
+        val unrelatedConfig = mapOf(
+            "extensions" to mapOf(
+                "watermark-extension" to mapOf("enabled" to true)
+            )
+        )
+        assertNull(SmartSearchExtensionHelper.inspectExtensionConfig(unrelatedConfig))
+    }
+
+    @Test
+    fun `isStructuredPiGalleryQuery distinguishes natural language from structured queries`() {
+        assertFalse(SmartSearchExtensionHelper.isStructuredPiGalleryQuery("sunset on the beach"))
+        assertFalse(SmartSearchExtensionHelper.isStructuredPiGalleryQuery("golden retriever playing in snow"))
+        assertTrue(SmartSearchExtensionHelper.isStructuredPiGalleryQuery("person:Alice"))
+        assertTrue(SmartSearchExtensionHelper.isStructuredPiGalleryQuery("keyword:Paris AND date:2024"))
+        assertTrue(SmartSearchExtensionHelper.isStructuredPiGalleryQuery("rating:5 OR caption:holiday"))
+    }
+
+    @Test
+    fun `detectSmartSearchExtension enables Smart Search automatically when extension is installed`() {
+        api.client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                val (code, body) = if (path == "/pgapi/extension/ui-config") {
+                    200 to """
+                        {
+                          "error": null,
+                          "result": {
+                            "extensions": [
+                              {
+                                "id": "pigallery2-smart-search-extension",
+                                "name": "Smart Search",
+                                "enabled": true
+                              }
+                            ]
+                          }
+                        }
+                    """.trimIndent()
+                } else {
+                    404 to """{"error":{"code":404,"message":"Not found"},"result":null}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(code)
+                    .message(if (code == 200) "OK" else "Not Found")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val info = api.detectSmartSearchExtension("https://gallery.example.org", "c=1", "/pgapi")
+        assertTrue(info.installed)
+        assertEquals("pigallery2-smart-search-extension", info.extensionId)
+        assertTrue(prefs.smartSearchExtensionChecked)
+        assertTrue(prefs.smartSearchExtensionInstalled)
+        assertTrue("Smart Search should be automatically enabled when installed", prefs.isSmartSearchEffectivelyEnabled)
+    }
+
+    @Test
+    fun `detectSmartSearchExtension fails closed when extension is missing`() {
+        api.client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(404)
+                    .message("Not Found")
+                    .body("""{"error":{"code":404,"message":"Not found"},"result":null}""".toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val info = api.detectSmartSearchExtension("https://gallery.example.org", "c=1", "/pgapi")
+        assertFalse(info.installed)
+        assertTrue(prefs.smartSearchExtensionChecked)
+        assertFalse(prefs.smartSearchExtensionInstalled)
+        assertFalse(prefs.isSmartSearchEffectivelyEnabled)
+    }
+
+    @Test
+    fun `smartSearch queries extension endpoint, caches working path, and parses results`() {
+        prefs.smartSearchExtensionInstalled = true
+        prefs.smartSearchExtensionId = "pigallery2-smart-search-extension"
+
+        val requestedPaths = mutableListOf<String>()
+        api.client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                requestedPaths.add("${req.method} ${req.url.encodedPath}?${req.url.encodedQuery.orEmpty()}")
+                val isSearchEndpoint = req.url.encodedPath == "/pgapi/extension/pigallery2-smart-search-extension/search"
+                val (code, body) = if (isSearchEndpoint) {
+                    200 to """
+                        {
+                          "error": null,
+                          "result": {
+                            "searchResult": {
+                              "media": [
+                                {
+                                  "id": 501,
+                                  "name": "sunset_beach.jpg",
+                                  "directory": { "path": "Vacation", "name": "2026" },
+                                  "metadata": { "size": { "width": 1920, "height": 1080 } }
+                                }
+                              ]
+                            }
+                          }
+                        }
+                    """.trimIndent()
+                } else {
+                    404 to """{"error":{"code":404},"result":null}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(code)
+                    .message(if (code == 200) "OK" else "Not Found")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val result = api.smartSearch("https://gallery.example.org", "sunset on the beach", "c=1", "/pgapi")
+        assertEquals(1, result.media?.size)
+        assertEquals("sunset_beach.jpg", result.media?.first()?.name)
+        assertEquals("Vacation/2026", result.media?.first()?.parentPath)
+        assertEquals("/pgapi/extension/pigallery2-smart-search-extension/search", prefs.smartSearchEndpoint)
+        assertTrue(requestedPaths.any { it.contains("/pgapi/extension/pigallery2-smart-search-extension/search") })
+    }
+
+    @Test
+    fun `GalleryViewModel blocks enabling Smart Search when extension is missing and allows toggling when installed`() {
+        prefs.serverUrl = "https://gallery.example.org"
+        prefs.smartSearchExtensionChecked = true
+        prefs.smartSearchExtensionInstalled = false
+
+        val vmMissing = GalleryViewModel(context.applicationContext as Application)
+        assertFalse(vmMissing.isSmartSearchEnabled.value)
+        assertFalse(vmMissing.isSmartSearchModeActive.value)
+
+        // Attempting to enable when extension is missing MUST stay disabled
+        vmMissing.setSmartSearchEnabled(true)
+        assertFalse(vmMissing.isSmartSearchEnabled.value)
+        assertFalse(vmMissing.isSmartSearchModeActive.value)
+        assertFalse(vmMissing.shouldUseSmartSearchFor("sunset at the beach"))
+
+        // When extension is installed, Smart Search is enabled automatically and can be toggled
+        prefs.smartSearchExtensionInstalled = true
+        prefs.smartSearchUserPref = -1
+        val vmInstalled = GalleryViewModel(context.applicationContext as Application)
+        assertTrue(vmInstalled.isSmartSearchEnabled.value)
+        assertTrue(vmInstalled.isSmartSearchModeActive.value)
+        assertTrue(vmInstalled.shouldUseSmartSearchFor("sunset at the beach"))
+        assertFalse(
+            "Explicit structured queries must route to standard search",
+            vmInstalled.shouldUseSmartSearchFor("person:Alice AND keyword:Paris")
+        )
+
+        vmInstalled.setSmartSearchEnabled(false)
+        assertFalse(vmInstalled.isSmartSearchEnabled.value)
+        assertFalse(vmInstalled.isSmartSearchModeActive.value)
+
+        vmInstalled.setSmartSearchEnabled(true)
+        assertTrue(vmInstalled.isSmartSearchEnabled.value)
+        assertTrue(vmInstalled.isSmartSearchModeActive.value)
+    }
+
+    @Test
+    fun `Settings Features UI disables Smart Search switch with missing extension hint when extension is absent`() {
+        prefs.serverUrl = "https://gallery.example.org"
+        prefs.smartSearchExtensionChecked = true
+        prefs.smartSearchExtensionInstalled = false
+
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        vm.setSelectedSettingsTab(1)
+
+        composeRule.setContent {
+            SettingsTabContent(viewModel = vm)
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("settings_smart_search_missing_hint", useUnmergedTree = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_smart_search_switch")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertIsNotEnabled()
+            .assertIsOff()
+    }
+
+    @Test
+    fun `Settings Features UI enables Smart Search switch when extension is installed and toggles cleanly`() {
+        prefs.serverUrl = "https://gallery.example.org"
+        prefs.smartSearchExtensionChecked = true
+        prefs.smartSearchExtensionInstalled = true
+        prefs.smartSearchUserPref = -1
+
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        vm.setSelectedSettingsTab(1)
+
+        composeRule.setContent {
+            SettingsTabContent(viewModel = vm)
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("settings_smart_search_row").performScrollTo()
+        composeRule.onNodeWithTag("settings_smart_search_missing_hint").assertDoesNotExist()
+        composeRule.onNodeWithTag("settings_smart_search_switch")
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .assertIsOn()
+            .performClick()
+
+        composeRule.waitForIdle()
+        assertFalse(vm.isSmartSearchEnabled.value)
+        composeRule.onNodeWithTag("settings_smart_search_switch").assertIsOff()
+    }
+
+    @Test
+    fun `SearchSuggestionsOverlay hides mode chips when Smart Search disabled and displays them when enabled`() {
+        var smartModeSelected = true
+        composeRule.setContent {
+            SearchSuggestionsOverlay(
+                searchQuery = "sunset",
+                searchSuggestions = emptyList(),
+                localSearchHistory = emptyList(),
+                isSmartSearchEnabled = false,
+                isSmartSearchModeActive = false,
+                onSuggestionClick = {},
+                onHistoryClick = {},
+                onRemoveToken = {}
+            )
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("search_mode_smart_chip").assertDoesNotExist()
+        composeRule.onNodeWithTag("search_mode_standard_chip").assertDoesNotExist()
+
+        assertTrue(smartModeSelected)
+    }
+
+    @Test
+    fun `SearchSuggestionsOverlay displays mode switcher chips when Smart Search is enabled`() {
+        var currentMode = true
+        composeRule.setContent {
+            SearchSuggestionsOverlay(
+                searchQuery = "sunset",
+                searchSuggestions = emptyList(),
+                localSearchHistory = emptyList(),
+                isSmartSearchEnabled = true,
+                isSmartSearchModeActive = currentMode,
+                onSmartSearchModeChange = { currentMode = it },
+                onSuggestionClick = {},
+                onHistoryClick = {},
+                onRemoveToken = {}
+            )
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("search_mode_smart_chip").assertIsDisplayed()
+        composeRule.onNodeWithTag("search_mode_standard_chip").assertIsDisplayed().performClick()
+        assertFalse(currentMode)
+    }
+}

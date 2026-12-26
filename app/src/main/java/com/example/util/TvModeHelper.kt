@@ -21,7 +21,8 @@ data class TvFeatureCapabilities(
     val allowAlbumManagement: Boolean = !isTvMode,
     val allowFavoriteMarking: Boolean = !isTvMode,
     val allowItemLocking: Boolean = !isTvMode,
-    val allowTouchGestures: Boolean = !isTvMode
+    val allowTouchGestures: Boolean = !isTvMode,
+    val allowXmpMetadataEditor: Boolean = !isTvMode
 ) {
     fun isSelectModeActive(requestedSelectMode: Boolean): Boolean =
         allowMultiSelect && requestedSelectMode
@@ -34,6 +35,9 @@ data class TvFeatureCapabilities(
 
     fun shouldEnforceItemLocking(requested: Boolean): Boolean =
         allowItemLocking && requested
+
+    fun canUseXmpMetadataEditor(extensionEnabled: Boolean): Boolean =
+        allowXmpMetadataEditor && extensionEnabled
 }
 
 /**

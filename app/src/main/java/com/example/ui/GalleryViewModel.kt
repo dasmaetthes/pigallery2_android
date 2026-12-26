@@ -404,6 +404,27 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         _canManageAlbums.value = computeCanManageAlbums()
         _canCreateShareLink.value = canShare
         _sharingPasswordProtected.value = currentSharingConfig.passwordProtected
+
+        val prevSmartEnabled = isSmartSearchEnabled.value
+        val smartInstalled = prefs.smartSearchExtensionInstalled
+        val smartChecked = prefs.smartSearchExtensionChecked
+        val smartEnabled = prefs.isSmartSearchEffectivelyEnabled
+        isSmartSearchExtensionInstalled.value = smartInstalled
+        isSmartSearchExtensionChecked.value = smartChecked
+        isSmartSearchEnabled.value = smartEnabled
+        if (!smartEnabled) {
+            isSmartSearchModeActive.value = false
+        } else if (!prevSmartEnabled && !isSearchActive.value) {
+            isSmartSearchModeActive.value = true
+        }
+
+        isXmpEditorExtensionInstalled.value = prefs.xmpEditorExtensionInstalled
+        isXmpEditorExtensionChecked.value = prefs.xmpEditorExtensionChecked
+        isXmpEditorCanEdit.value = prefs.xmpEditorCanEdit
+        xmpEditorMinEditRole.value = prefs.xmpEditorMinEditRole
+        isXmpEditorFaceRecognitionEnabled.value = prefs.xmpEditorFaceRecognitionEnabled
+        isXmpEditorEnabled.value = prefs.isXmpEditorEffectivelyEnabled
+        xmpEditorLastFiveTags.value = prefs.xmpEditorLastFiveTags
     }
 
     // Reactive Visual Settings StateFlows
@@ -432,6 +453,23 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     // Search and directory flattening states
     val isSearchActive = MutableStateFlow(false)
     val searchQuery = MutableStateFlow("")
+    val isSmartSearchExtensionInstalled = MutableStateFlow(prefs.smartSearchExtensionInstalled)
+    val isSmartSearchExtensionChecked = MutableStateFlow(prefs.smartSearchExtensionChecked)
+    val isSmartSearchChecking = MutableStateFlow(false)
+    val isSmartSearchEnabled = MutableStateFlow(prefs.isSmartSearchEffectivelyEnabled)
+    val isSmartSearchModeActive = MutableStateFlow(prefs.isSmartSearchEffectivelyEnabled)
+    val isXmpEditorExtensionInstalled = MutableStateFlow(prefs.xmpEditorExtensionInstalled)
+    val isXmpEditorExtensionChecked = MutableStateFlow(prefs.xmpEditorExtensionChecked)
+    val isXmpEditorCanEdit = MutableStateFlow(prefs.xmpEditorCanEdit)
+    val xmpEditorMinEditRole = MutableStateFlow(prefs.xmpEditorMinEditRole)
+    val isXmpEditorFaceRecognitionEnabled = MutableStateFlow(prefs.xmpEditorFaceRecognitionEnabled)
+    val isXmpEditorChecking = MutableStateFlow(false)
+    val isXmpEditorEnabled = MutableStateFlow(prefs.isXmpEditorEffectivelyEnabled)
+    val xmpEditorLastFiveTags = MutableStateFlow(prefs.xmpEditorLastFiveTags)
+    @Volatile
+    private var cachedXmpTaxonomy: com.example.data.XmpTaxonomy? = null
+    @Volatile
+    private var cachedXmpPeople: List<com.example.data.XmpKnownPerson>? = null
     val isFlattened = MutableStateFlow(false)
     val galleryViewMode = MutableStateFlow(readPersistedGalleryViewMode())
     val networkConnectionInfo = MutableStateFlow(NetworkConnectionInfo())
@@ -473,8 +511,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
         _galleryState.value = GalleryUiState.Success(sortedDirectory, requestContextKey)
     }
-    private val fetchSemaphore = Semaphore(4)
-    private val dateSyncSemaphore = Semaphore(2)
+    private val fetchSemaphore = Semaphore(6)
+    private val dateSyncSemaphore = Semaphore(4)
     private val reauthMutex = Mutex()
     private var backgroundSyncJob: kotlinx.coroutines.Job? = null
     private var directoryLoadJob: kotlinx.coroutines.Job? = null
@@ -546,11 +584,421 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     val searchSuggestions = MutableStateFlow<List<String>>(emptyList())
     val showSearchSuggestions = MutableStateFlow(false)
 
+    fun shouldUseSmartSearchFor(query: String = searchQuery.value): Boolean {
+        return isSmartSearchEnabled.value &&
+            isSmartSearchModeActive.value &&
+            query.isNotBlank() &&
+            !com.example.data.SmartSearchExtensionHelper.isStructuredPiGalleryQuery(query)
+    }
+
+    fun setSmartSearchEnabled(enabled: Boolean) {
+        if (!prefs.smartSearchExtensionInstalled) {
+            // Fail-closed: cannot enable Smart Search when the extension is not installed
+            isSmartSearchEnabled.value = false
+            isSmartSearchModeActive.value = false
+            return
+        }
+        prefs.smartSearchUserPref = if (enabled) 1 else 0
+        isSmartSearchEnabled.value = enabled
+        isSmartSearchModeActive.value = enabled
+        if (isSearchActive.value && searchQuery.value.isNotBlank() && !showSearchSuggestions.value) {
+            loadCurrentDirectory()
+        }
+    }
+
+    fun setSmartSearchModeActive(active: Boolean) {
+        val resolved = active && isSmartSearchEnabled.value
+        if (isSmartSearchModeActive.value == resolved) return
+        isSmartSearchModeActive.value = resolved
+        if (isSearchActive.value && searchQuery.value.isNotBlank() && !showSearchSuggestions.value) {
+            loadCurrentDirectory()
+        }
+    }
+
+    fun checkSmartSearchExtension(force: Boolean = false) {
+        if (isSmartSearchChecking.value) return
+        if (!force && prefs.smartSearchExtensionChecked) {
+            syncPermissionStateFlows()
+            return
+        }
+        val server = prefs.serverUrl
+        if (server.isEmpty()) {
+            syncPermissionStateFlows()
+            return
+        }
+        isSmartSearchChecking.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                executeAuthenticated { activeCookies, activePrefix ->
+                    api.detectSmartSearchExtension(server, activeCookies, activePrefix)
+                }
+            } catch (_: Exception) {
+                // Keep known status fail-closed on transient network error
+            } finally {
+                syncPermissionStateFlows()
+                isSmartSearchChecking.value = false
+            }
+        }
+    }
+
+    fun setXmpEditorEnabled(enabled: Boolean) {
+        if (!prefs.xmpEditorExtensionInstalled || !prefs.xmpEditorCanEdit) {
+            // Fail-closed: cannot enable XMP Editor if missing or user lacks server minEditRole
+            isXmpEditorEnabled.value = false
+            return
+        }
+        prefs.xmpEditorUserPref = if (enabled) 1 else 0
+        isXmpEditorEnabled.value = enabled
+    }
+
+    fun checkXmpEditorExtension(force: Boolean = false) {
+        if (isXmpEditorChecking.value) return
+        if (!force && prefs.xmpEditorExtensionChecked) {
+            syncPermissionStateFlows()
+            return
+        }
+        val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
+        if (server.isEmpty()) {
+            syncPermissionStateFlows()
+            return
+        }
+        isXmpEditorChecking.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                executeAuthenticated { activeCookies, activePrefix ->
+                    api.xmpEditorApi.detectCapabilities(server, activeCookies, activePrefix)
+                }
+            } catch (_: Exception) {
+                // Keep known status fail-closed on transient network error
+            } finally {
+                syncPermissionStateFlows()
+                isXmpEditorChecking.value = false
+            }
+        }
+    }
+
+    fun getXmpRelativePath(media: ApiMedia): String {
+        return getMediaFullPath(media)
+    }
+
+    fun getXmpPreviewUrl(relativePath: String, minSize: Int? = null): String {
+        val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
+        return api.xmpEditorApi.buildPreviewUrl(server, relativePath, prefs.apiPrefix, minSize)
+    }
+
+    fun getXmpDelimiter(): String = prefs.xmpEditorDelimiter.ifEmpty { "|" }
+
+    fun getXmpMaxBatchSize(): Int = prefs.xmpEditorMaxBatchSize.coerceIn(1, 100)
+
+    suspend fun loadXmpPhotoMetadata(relativePath: String): Result<com.example.data.XmpPhotoMetadata> =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            runCatching {
+                val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
+                executeAuthenticated { activeCookies, activePrefix ->
+                    api.xmpEditorApi.getPhotoMetadata(server, relativePath, activeCookies, activePrefix)
+                }
+            }
+        }
+
+    suspend fun loadXmpTaxonomy(
+        query: String = "",
+        forceRefresh: Boolean = false
+    ): Result<com.example.data.XmpTaxonomy> =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            if (query.isBlank() && !forceRefresh) {
+                cachedXmpTaxonomy?.let { return@withContext Result.success(it) }
+            }
+            runCatching {
+                val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
+                val taxonomy = executeAuthenticated { activeCookies, activePrefix ->
+                    api.xmpEditorApi.getTaxonomy(server, activeCookies, activePrefix, query = query)
+                }
+                if (query.isBlank()) {
+                    cachedXmpTaxonomy = taxonomy
+                    val mergedLastFive = com.example.data.XmpEditorHelper.mergeLastFive(
+                        prefs.xmpEditorLastFiveTags,
+                        taxonomy.lastFive
+                    )
+                    prefs.xmpEditorLastFiveTags = mergedLastFive
+                    xmpEditorLastFiveTags.value = mergedLastFive
+                }
+                taxonomy
+            }
+        }
+
+    suspend fun loadXmpKnownPeople(
+        query: String = "",
+        forceRefresh: Boolean = false
+    ): Result<List<com.example.data.XmpKnownPerson>> =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            if (query.isBlank() && !forceRefresh) {
+                cachedXmpPeople?.let { return@withContext Result.success(it) }
+            }
+            runCatching {
+                val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
+                val people = executeAuthenticated { activeCookies, activePrefix ->
+                    api.xmpEditorApi.getPeople(server, activeCookies, activePrefix, query = query)
+                }
+                if (query.isBlank()) {
+                    cachedXmpPeople = people
+                }
+                people
+            }
+        }
+
+    suspend fun saveXmpPhotoMetadata(
+        relativePath: String,
+        tags: List<String>,
+        newlyAdded: List<String>,
+        rating: Int,
+        faces: List<com.example.data.XmpFaceRegion>? = null,
+        dismissFaceIds: List<String>? = null
+    ): Result<com.example.data.XmpSaveResult> =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            runCatching {
+                val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
+                val result = executeAuthenticated { activeCookies, activePrefix ->
+                    api.xmpEditorApi.savePhotoMetadata(
+                        serverUrl = server,
+                        relativePath = relativePath,
+                        cookies = activeCookies,
+                        apiPrefix = activePrefix,
+                        tags = tags,
+                        newlyAdded = newlyAdded,
+                        rating = rating,
+                        faces = faces,
+                        dismissFaceIds = dismissFaceIds
+                    )
+                }
+                if (newlyAdded.isNotEmpty()) {
+                    val updatedLastFive = com.example.data.XmpEditorHelper.pushToLastFive(
+                        prefs.xmpEditorLastFiveTags,
+                        newlyAdded
+                    )
+                    prefs.xmpEditorLastFiveTags = updatedLastFive
+                    xmpEditorLastFiveTags.value = updatedLastFive
+                }
+                cachedXmpTaxonomy = null
+                if (faces != null) {
+                    cachedXmpPeople = null
+                }
+                patchLocalMediaMetadata(relativePath, result.tags, faces)
+                refreshAfterXmpChanges(includePersons = faces != null)
+                result
+            }
+        }
+
+    suspend fun rescanXmpPhotoFaces(
+        relativePath: String,
+        regions: List<com.example.data.XmpFaceRegion>
+    ): Result<com.example.data.XmpPhotoFaces> =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            runCatching {
+                val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
+                executeAuthenticated { activeCookies, activePrefix ->
+                    api.xmpEditorApi.rescanPhotoFaces(
+                        serverUrl = server,
+                        relativePath = relativePath,
+                        cookies = activeCookies,
+                        apiPrefix = activePrefix,
+                        regions = regions
+                    )
+                }
+            }
+        }
+
+    suspend fun saveBatchXmpMetadata(
+        items: List<String>,
+        addTags: List<String>,
+        removeTags: List<String>,
+        newlyAdded: List<String>,
+        rating: Int? = null
+    ): Result<com.example.data.XmpBatchResult> =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            runCatching {
+                val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
+                val result = executeAuthenticated { activeCookies, activePrefix ->
+                    api.xmpEditorApi.batchUpdateMetadata(
+                        serverUrl = server,
+                        cookies = activeCookies,
+                        apiPrefix = activePrefix,
+                        items = items,
+                        addTags = addTags,
+                        removeTags = removeTags,
+                        newlyAdded = newlyAdded,
+                        rating = rating
+                    )
+                }
+                if (newlyAdded.isNotEmpty()) {
+                    val updatedLastFive = com.example.data.XmpEditorHelper.pushToLastFive(
+                        prefs.xmpEditorLastFiveTags,
+                        newlyAdded
+                    )
+                    prefs.xmpEditorLastFiveTags = updatedLastFive
+                    xmpEditorLastFiveTags.value = updatedLastFive
+                }
+                cachedXmpTaxonomy = null
+                result.results.filter { it.saved && it.tags != null }.forEach { itemRes ->
+                    patchLocalMediaMetadata(itemRes.item, itemRes.tags!!, null)
+                }
+                refreshAfterXmpChanges(includePersons = false)
+                result
+            }
+        }
+
+    suspend fun loadFaceReviewOverview(limit: Int = 500): Result<com.example.data.XmpFaceReviewOverview> =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            runCatching {
+                val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
+                executeAuthenticated { activeCookies, activePrefix ->
+                    api.xmpEditorApi.getFaceReviewOverview(server, activeCookies, activePrefix, limit = limit)
+                }
+            }
+        }
+
+    suspend fun submitFaceReviewDecisions(
+        decisions: List<com.example.data.XmpFaceDecision>
+    ): Result<com.example.data.XmpFaceDecisionResult> =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            runCatching {
+                val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
+                val result = executeAuthenticated { activeCookies, activePrefix ->
+                    api.xmpEditorApi.decideFaceReviews(server, activeCookies, activePrefix, decisions)
+                }
+                if (result.confirmed > 0) {
+                    cachedXmpPeople = null
+                }
+                result
+            }
+        }
+
+    suspend fun restoreDismissedFaceReviews(
+        mode: String
+    ): Result<com.example.data.XmpRestoreDismissedResult> =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            runCatching {
+                val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
+                executeAuthenticated { activeCookies, activePrefix ->
+                    api.xmpEditorApi.restoreDismissedFaces(server, activeCookies, activePrefix, mode)
+                }
+            }
+        }
+
+    suspend fun cleanupFaceReviewDb(): Result<com.example.data.XmpCleanupFaceDbResult> =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            runCatching {
+                val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
+                executeAuthenticated { activeCookies, activePrefix ->
+                    api.xmpEditorApi.cleanupFaceReviewDb(server, activeCookies, activePrefix)
+                }
+            }
+        }
+
+    suspend fun resetFaceReviewWorker(): Result<Boolean> =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            runCatching {
+                val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
+                executeAuthenticated { activeCookies, activePrefix ->
+                    api.xmpEditorApi.resetFaceReviewWorker(server, activeCookies, activePrefix)
+                }
+            }
+        }
+
+    private fun patchLocalMediaMetadata(
+        relativePath: String,
+        updatedTags: List<String>,
+        updatedFaces: List<com.example.data.XmpFaceRegion>?
+    ) {
+        val cleanTarget = PiGalleryApi.cleanServerPath(relativePath)
+        fun patchMedia(media: ApiMedia): ApiMedia {
+            val mediaRel = PiGalleryApi.cleanServerPath(getMediaFullPath(media))
+            if (!mediaRel.equals(cleanTarget, ignoreCase = true)) return media
+            val prevMeta = media.metadata ?: com.example.data.ApiMediaMetadata()
+            val mappedFaces = if (updatedFaces != null) {
+                val imgW = prevMeta.size?.width ?: 0
+                val imgH = prevMeta.size?.height ?: 0
+                updatedFaces.map { f ->
+                    val box = if (imgW > 0 && imgH > 0) {
+                        val bw = (f.w * imgW).toInt().coerceAtLeast(1)
+                        val bh = (f.h * imgH).toInt().coerceAtLeast(1)
+                        val bl = ((f.x - f.w / 2f) * imgW).toInt().coerceAtLeast(0)
+                        val bt = ((f.y - f.h / 2f) * imgH).toInt().coerceAtLeast(0)
+                        com.example.data.ApiFaceBox(width = bw, height = bh, left = bl, top = bt)
+                    } else null
+                    com.example.data.ApiFace(name = f.name, box = box)
+                }
+            } else {
+                prevMeta.faces
+            }
+            return media.copy(
+                metadata = prevMeta.copy(
+                    keywords = updatedTags,
+                    faces = mappedFaces
+                )
+            )
+        }
+
+        _selectedMedia.value?.let { current ->
+            val patched = patchMedia(current)
+            if (patched !== current) {
+                _selectedMedia.value = patched
+            }
+        }
+        val curUi = _galleryState.value
+        if (curUi is GalleryUiState.Success) {
+            val updatedList = curUi.directory.media?.map { patchMedia(it) }
+            if (updatedList != null && updatedList != curUi.directory.media) {
+                _galleryState.value = curUi.copy(directory = curUi.directory.copy(media = updatedList))
+            }
+        }
+        val curAlbumUi = _albumContentState.value
+        if (curAlbumUi is GalleryUiState.Success) {
+            val updatedList = curAlbumUi.directory.media?.map { patchMedia(it) }
+            if (updatedList != null && updatedList != curAlbumUi.directory.media) {
+                _albumContentState.value = curAlbumUi.copy(directory = curAlbumUi.directory.copy(media = updatedList))
+            }
+        }
+        val curPersonUi = _personContentState.value
+        if (curPersonUi is GalleryUiState.Success) {
+            val updatedList = curPersonUi.directory.media?.map { patchMedia(it) }
+            if (updatedList != null && updatedList != curPersonUi.directory.media) {
+                _personContentState.value = curPersonUi.copy(directory = curPersonUi.directory.copy(media = updatedList))
+            }
+        }
+    }
+
+    fun refreshAfterXmpChanges(includePersons: Boolean = false) {
+        cachedFolderDirectories.evictAll()
+        cachedAlbumDirectories.evictAll()
+        cachedPersonDirectories.evictAll()
+        when (_activeTab.value) {
+            ActiveTab.GALLERY -> refreshCurrentDirectory()
+            ActiveTab.ALBUMS -> {
+                _selectedAlbum.value?.let { refreshAlbumContent(it) } ?: refreshAlbums()
+            }
+            ActiveTab.PERSONS -> {
+                _selectedPerson.value?.let { refreshPersonContent(it) }
+                refreshPersons()
+            }
+            ActiveTab.REDISCOVER -> refreshRediscover()
+            ActiveTab.SETTINGS -> Unit
+        }
+        if (includePersons && _activeTab.value != ActiveTab.PERSONS) {
+            refreshPersons()
+        }
+    }
+
     fun toggleSearchActive() {
         val next = !isSearchActive.value
         isSearchActive.value = next
         showSearchSuggestions.value = next
-        if (!next) {
+        if (next) {
+            if (!isSmartSearchEnabled.value) {
+                isSmartSearchModeActive.value = false
+            } else if (searchQuery.value.isEmpty()) {
+                isSmartSearchModeActive.value = true
+            }
+        } else {
             setSearchQuery("")
             searchSuggestions.value = emptyList()
         }
@@ -562,6 +1010,11 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
         if (!isSearchActive.value) {
             isSearchActive.value = true
+            if (!isSmartSearchEnabled.value) {
+                isSmartSearchModeActive.value = false
+            } else if (searchQuery.value.isEmpty()) {
+                isSmartSearchModeActive.value = true
+            }
         }
         showSearchSuggestions.value = true
     }
@@ -682,7 +1135,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val sanitizedBase = getActiveServerUrl()
         val apiPrefix = prefs.apiPrefix
         val relativePath = encodePath(fullPath)
-        val suffix = prefs.thumbnailPathSuffix.trim('/')
+        val suffix = resolveThumbnailSuffix(prefs.thumbnailPathSuffix)
         return if (suffix.isNotEmpty()) {
             "$sanitizedBase$apiPrefix/gallery/content/$relativePath/$suffix"
         } else {
@@ -2520,10 +2973,19 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
         suspend fun scanDirectory(path: String) {
             if (!visitedDirs.add(path)) return
-            val directory = try {
+            val cacheKey = folderCacheKey(path)
+            val cachedDir = cachedFolderDirectories.get(cacheKey)
+            val fetched = try {
                 fetchSemaphore.withPermit {
                     executeAuthenticated { activeCookies, activePrefix ->
-                        api.getGalleryContent(serverUrl, path, activeCookies, activePrefix)
+                        api.getGalleryContent(
+                            serverUrl = serverUrl,
+                            relativePath = path,
+                            cookies = activeCookies,
+                            apiPrefix = activePrefix,
+                            knownLastModified = cachedDir?.lastModified,
+                            knownLastScanned = cachedDir?.lastScanned
+                        )
                     }
                 }
             } catch (e: com.example.data.UnauthorizedSessionException) {
@@ -2531,6 +2993,14 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             } catch (e: Exception) {
                 null
             } ?: return
+            val directory = if (fetched.notModified && cachedDir != null) {
+                cachedDir
+            } else {
+                if (!fetched.notModified) {
+                    cachedFolderDirectories.put(cacheKey, fetched)
+                }
+                fetched
+            }
 
             val currentMedia = (directory.media ?: emptyList()).map { media ->
                 if (media.parentPath.isNullOrEmpty()) {
@@ -2673,10 +3143,11 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         path: String = currentPath,
         viewMode: GalleryViewMode = galleryViewMode.value,
         flattened: Boolean = isFlattened.value,
-        query: String = searchQuery.value
+        query: String = searchQuery.value,
+        smartSearch: Boolean = shouldUseSmartSearchFor(query)
     ): String {
         return if (query.isNotEmpty()) {
-            "gallery:search:$query"
+            if (smartSearch) "gallery:smart_search:$query" else "gallery:search:$query"
         } else {
             "gallery:${viewMode.name}:$flattened:$path"
         }
@@ -3191,28 +3662,58 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 }
 
                 if (searchQuery.value.isNotEmpty()) {
-                    val query = parseSearchStringToQuery(searchQuery.value)
-                    val queryJson = api.serializeQuery(query)
-                    val searchResult = executeAuthenticated { activeCookies, activePrefix ->
-                        api.search(server, queryJson, activeCookies, activePrefix)
-                    }
-                    if (buildGalleryContextKey() == requestContextKey) {
-                        val filteredMedia = searchResult.media.orEmpty().filter { !isMediaProtected(it) }
-                        val sortedDirectory = sortDirectory(searchResult.copy(media = filteredMedia))
-                        emitGallerySuccessIfChanged(sortedDirectory, requestContextKey)
+                    val rawQuery = searchQuery.value
+                    val useSmartSearch = shouldUseSmartSearchFor(rawQuery)
+                    if (useSmartSearch) {
+                        val searchResult = executeAuthenticated { activeCookies, activePrefix ->
+                            api.smartSearch(server, rawQuery, activeCookies, activePrefix)
+                        }
+                        if (buildGalleryContextKey() == requestContextKey) {
+                            val filteredMedia = searchResult.media.orEmpty().filter { !isMediaProtected(it) }
+                            // Preserve relevance ordering returned by Smart Search extension
+                            emitGallerySuccessIfChanged(searchResult.copy(media = filteredMedia), requestContextKey)
+                        }
+                    } else {
+                        val query = parseSearchStringToQuery(rawQuery)
+                        val queryJson = api.serializeQuery(query)
+                        val searchResult = executeAuthenticated { activeCookies, activePrefix ->
+                            api.search(server, queryJson, activeCookies, activePrefix)
+                        }
+                        if (buildGalleryContextKey() == requestContextKey) {
+                            val filteredMedia = searchResult.media.orEmpty().filter { !isMediaProtected(it) }
+                            val sortedDirectory = sortDirectory(searchResult.copy(media = filteredMedia))
+                            emitGallerySuccessIfChanged(sortedDirectory, requestContextKey)
+                        }
                     }
                 } else {
-                    // Normal folder view
+                    // Normal folder view: use conditional klm/kls delta validation when a cached
+                    // directory is present (and not forcing a full refresh) so PiGallery2 4.0 can
+                    // respond with a lightweight `notModified: true` payload.
+                    val cacheKey = folderCacheKey(path)
+                    val cachedForDelta = if (!forceRefresh) cachedFolderDirectories.get(cacheKey) else null
                     val freshDirectory = executeAuthenticated { activeCookies, activePrefix ->
-                        api.getGalleryContent(server, path, activeCookies, activePrefix)
+                        api.getGalleryContent(
+                            serverUrl = server,
+                            relativePath = path,
+                            cookies = activeCookies,
+                            apiPrefix = activePrefix,
+                            knownLastModified = cachedForDelta?.lastModified,
+                            knownLastScanned = cachedForDelta?.lastScanned
+                        )
                     }
-                    cachedFolderDirectories.put(folderCacheKey(path), freshDirectory)
-                    if (freshDirectory.media != null && searchQuery.value.isEmpty() && !isFlattened.value && galleryViewMode.value == GalleryViewMode.FOLDER) {
-                        repo.saveDirectory(path, freshDirectory.media)
-                    }
-                    if (buildGalleryContextKey() == requestContextKey) {
-                        val sortedDirectory = sortDirectory(freshDirectory)
-                        emitGallerySuccessIfChanged(sortedDirectory, requestContextKey)
+                    if (freshDirectory.notModified && cachedForDelta != null) {
+                        if (buildGalleryContextKey() == requestContextKey) {
+                            emitGallerySuccessIfChanged(sortDirectory(cachedForDelta), requestContextKey)
+                        }
+                    } else if (!freshDirectory.notModified) {
+                        cachedFolderDirectories.put(cacheKey, freshDirectory)
+                        if (freshDirectory.media != null && searchQuery.value.isEmpty() && !isFlattened.value && galleryViewMode.value == GalleryViewMode.FOLDER) {
+                            repo.saveDirectory(path, freshDirectory.media)
+                        }
+                        if (buildGalleryContextKey() == requestContextKey) {
+                            val sortedDirectory = sortDirectory(freshDirectory)
+                            emitGallerySuccessIfChanged(sortedDirectory, requestContextKey)
+                        }
                     }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -4569,11 +5070,18 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         return cached ?: primary
     }
 
+    internal fun resolveThumbnailSuffix(configuredSuffix: String): String {
+        return com.example.data.ThumbnailSizeResolver.resolveBestSuffix(
+            configuredSuffix = configuredSuffix,
+            serverThumbnailSizes = prefs.serverThumbnailSizes
+        )
+    }
+
     fun getThumbnailUrl(media: ApiMedia): String {
         val sanitizedBase = getActiveServerUrl()
         val apiPrefix = prefs.apiPrefix
         val relativePath = encodePath(getMediaFullPath(media))
-        val suffix = prefs.thumbnailPathSuffix.trim('/')
+        val suffix = resolveThumbnailSuffix(prefs.thumbnailPathSuffix)
         return if (suffix.isNotEmpty()) {
             "$sanitizedBase$apiPrefix/gallery/content/$relativePath/$suffix"
         } else {
@@ -4583,7 +5091,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     fun getPreloadMediaUrl(media: ApiMedia): String? {
         if (media.isVideo) return null
-        val suffix = prefs.preloadPathSuffix.trim('/')
+        val suffix = resolveThumbnailSuffix(prefs.preloadPathSuffix)
         if (suffix.isBlank()) return null
         val sanitizedBase = getActiveServerUrl()
         val apiPrefix = prefs.apiPrefix
@@ -4710,7 +5218,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val apiPrefix = prefs.apiPrefix
         val fullPath = if (coverDirectory.isEmpty()) coverName else "$coverDirectory/$coverName"
         val relativePath = encodePath(fullPath)
-        val suffix = prefs.thumbnailPathSuffix.trim('/')
+        val suffix = resolveThumbnailSuffix(prefs.thumbnailPathSuffix)
         return if (suffix.isNotEmpty()) {
             "$sanitizedBase$apiPrefix/gallery/content/$relativePath/$suffix"
         } else {
@@ -4736,7 +5244,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     private fun encodePath(path: String): String {
         return try {
-            path.split('/')
+            val cleaned = com.example.data.PiGalleryApi.cleanServerPath(path)
+            if (cleaned.isEmpty()) return ""
+            cleaned.split('/')
+                .filter { it.isNotEmpty() }
                 .joinToString("/") { java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
         } catch (e: Exception) {
             path
@@ -4801,6 +5312,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         isSearchActive.value = false
         searchQuery.value = ""
         showSearchSuggestions.value = false
+        isSmartSearchChecking.value = false
+        isSmartSearchModeActive.value = false
+        isXmpEditorChecking.value = false
+        cachedXmpTaxonomy = null
+        cachedXmpPeople = null
+        syncPermissionStateFlows()
         isFlattened.value = false
         exitSelectMode()
     }
@@ -4922,7 +5439,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         return@launch
                     }
                     val bodyString = response.body?.string() ?: ""
-                    val currentVersion = com.example.BuildConfig.VERSION_NAME.ifBlank { "2.8" }
+                    val currentVersion = com.example.BuildConfig.VERSION_NAME.ifBlank { "3.0" }
 
                     prefs.lastUpdateCheck = now
                     _updateState.value = evaluateReleaseJson(bodyString, currentVersion)

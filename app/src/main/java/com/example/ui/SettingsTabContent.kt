@@ -23,13 +23,16 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.*
@@ -957,6 +960,240 @@ fun SettingsTabContent(
                                 onCheckedChange = { viewModel.setPeopleFallbackToKeywords(it) }
                             )
                         }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        val smartSearchInstalled by viewModel.isSmartSearchExtensionInstalled.collectAsState()
+                        val smartSearchChecked by viewModel.isSmartSearchExtensionChecked.collectAsState()
+                        val smartSearchChecking by viewModel.isSmartSearchChecking.collectAsState()
+                        val smartSearchEnabled by viewModel.isSmartSearchEnabled.collectAsState()
+                        val canToggleSmartSearch = smartSearchInstalled && !smartSearchChecking
+
+                        LaunchedEffect(Unit) {
+                            if (!smartSearchChecked) {
+                                viewModel.checkSmartSearchExtension()
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .tvFocus(shape = RoundedCornerShape(12.dp))
+                                .clickable(enabled = canToggleSmartSearch) {
+                                    viewModel.setSmartSearchEnabled(!smartSearchEnabled)
+                                }
+                                .padding(vertical = 4.dp, horizontal = 4.dp)
+                                .testTag("settings_smart_search_row"),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AutoAwesome,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                        tint = if (smartSearchInstalled) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                        }
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.smart_search_title),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (smartSearchInstalled) {
+                                            MaterialTheme.colorScheme.onSurface
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+                                        }
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(2.dp))
+                                val subtitleText = when {
+                                    smartSearchChecking -> stringResource(R.string.smart_search_checking)
+                                    smartSearchInstalled -> stringResource(R.string.smart_search_desc)
+                                    else -> stringResource(R.string.smart_search_missing_extension_hint)
+                                }
+                                Text(
+                                    text = subtitleText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (!smartSearchChecking && !smartSearchInstalled) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = if (!smartSearchChecking && !smartSearchInstalled) {
+                                        Modifier.testTag("settings_smart_search_missing_hint")
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = { viewModel.checkSmartSearchExtension(force = true) },
+                                    enabled = !smartSearchChecking,
+                                    modifier = Modifier
+                                        .tvFocus(shape = CircleShape)
+                                        .testTag("settings_smart_search_recheck_button")
+                                ) {
+                                    if (smartSearchChecking) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.Refresh,
+                                            contentDescription = stringResource(R.string.smart_search_recheck_cd),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Switch(
+                                    checked = smartSearchEnabled,
+                                    enabled = canToggleSmartSearch,
+                                    onCheckedChange = { viewModel.setSmartSearchEnabled(it) },
+                                    modifier = Modifier.testTag("settings_smart_search_switch")
+                                )
+                            }
+                        }
+
+                        if (tvCapabilities.allowXmpMetadataEditor) {
+                            Spacer(modifier = Modifier.height(16.dp))
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                            )
+                            Spacer(modifier = Modifier.height(16.dp))
+
+                            val xmpInstalled by viewModel.isXmpEditorExtensionInstalled.collectAsState()
+                            val xmpChecked by viewModel.isXmpEditorExtensionChecked.collectAsState()
+                            val xmpCanEdit by viewModel.isXmpEditorCanEdit.collectAsState()
+                            val xmpMinEditRole by viewModel.xmpEditorMinEditRole.collectAsState()
+                            val xmpChecking by viewModel.isXmpEditorChecking.collectAsState()
+                            val xmpEnabled by viewModel.isXmpEditorEnabled.collectAsState()
+                            val xmpAllowed = xmpInstalled && xmpCanEdit
+                            val canToggleXmp = xmpAllowed && !xmpChecking
+
+                            LaunchedEffect(Unit) {
+                                if (!xmpChecked) {
+                                    viewModel.checkXmpEditorExtension()
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .tvFocus(shape = RoundedCornerShape(12.dp))
+                                    .clickable(enabled = canToggleXmp) {
+                                        viewModel.setXmpEditorEnabled(!xmpEnabled)
+                                    }
+                                    .padding(vertical = 4.dp, horizontal = 4.dp)
+                                    .testTag("settings_xmp_editor_row"),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Edit,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                            tint = if (xmpAllowed) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                            }
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.xmp_editor_title),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (xmpAllowed) {
+                                                MaterialTheme.colorScheme.onSurface
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+                                            }
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    val xmpSubtitleText = when {
+                                        xmpChecking -> stringResource(R.string.xmp_editor_checking)
+                                        !xmpInstalled -> stringResource(R.string.xmp_editor_missing_extension_hint)
+                                        !xmpCanEdit && xmpMinEditRole >= com.example.data.UserRoles.ADMIN ->
+                                            stringResource(R.string.xmp_editor_admin_required_hint)
+                                        !xmpCanEdit -> stringResource(R.string.xmp_editor_permission_denied_hint)
+                                        else -> stringResource(R.string.xmp_editor_desc)
+                                    }
+                                    val isXmpErrorHint = !xmpChecking && !xmpAllowed
+                                    val xmpHintTag = when {
+                                        !xmpChecking && !xmpInstalled -> "settings_xmp_editor_missing_hint"
+                                        !xmpChecking && xmpInstalled && !xmpCanEdit -> "settings_xmp_editor_permission_hint"
+                                        else -> null
+                                    }
+                                    Text(
+                                        text = xmpSubtitleText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (isXmpErrorHint) {
+                                            MaterialTheme.colorScheme.error
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = if (xmpHintTag != null) {
+                                            Modifier.testTag(xmpHintTag)
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = { viewModel.checkXmpEditorExtension(force = true) },
+                                        enabled = !xmpChecking,
+                                        modifier = Modifier
+                                            .tvFocus(shape = CircleShape)
+                                            .testTag("settings_xmp_editor_recheck_button")
+                                    ) {
+                                        if (xmpChecking) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.dp
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Default.Refresh,
+                                                contentDescription = stringResource(R.string.xmp_editor_recheck_cd),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    Switch(
+                                        checked = xmpEnabled,
+                                        enabled = canToggleXmp,
+                                        onCheckedChange = { viewModel.setXmpEditorEnabled(it) },
+                                        modifier = Modifier.testTag("settings_xmp_editor_switch")
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -1505,9 +1742,9 @@ fun AboutScreen(viewModel: GalleryViewModel, onBack: () -> Unit) {
     val version = remember {
         try {
             val packageInfo = context.packageManager.getPackageInfo(context.packageName, 0)
-            packageInfo.versionName ?: "2.8"
+            packageInfo.versionName ?: "3.0"
         } catch (_: Exception) {
-            "2.8"
+            "3.0"
         }
     }
 

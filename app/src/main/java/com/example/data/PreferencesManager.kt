@@ -55,6 +55,24 @@ class PreferencesManager(context: Context) {
         private const val KEY_BIOMETRIC_LOCK_ENABLED = "biometric_lock_enabled"
         private const val KEY_PROTECTED_FOLDERS = "protected_folders"
         private const val KEY_HIDE_PROTECTED_ITEMS = "hide_protected_items"
+        private const val KEY_SERVER_THUMBNAIL_SIZES = "server_thumbnail_sizes"
+        private const val KEY_SERVER_ICON_SIZE = "server_icon_size"
+        private const val KEY_SERVER_LIVE_PHOTO_ENABLED = "server_live_photo_enabled"
+        private const val KEY_SMART_SEARCH_EXT_CHECKED = "smart_search_ext_checked"
+        private const val KEY_SMART_SEARCH_EXT_INSTALLED = "smart_search_ext_installed"
+        private const val KEY_SMART_SEARCH_EXT_ID = "smart_search_ext_id"
+        private const val KEY_SMART_SEARCH_ENDPOINT = "smart_search_endpoint"
+        private const val KEY_SMART_SEARCH_USER_PREF = "smart_search_user_pref"
+        private const val KEY_XMP_EDITOR_EXT_CHECKED = "xmp_editor_ext_checked"
+        private const val KEY_XMP_EDITOR_EXT_INSTALLED = "xmp_editor_ext_installed"
+        private const val KEY_XMP_EDITOR_CAN_EDIT = "xmp_editor_can_edit"
+        private const val KEY_XMP_EDITOR_MIN_EDIT_ROLE = "xmp_editor_min_edit_role"
+        private const val KEY_XMP_EDITOR_FACE_RECOGNITION = "xmp_editor_face_recognition"
+        private const val KEY_XMP_EDITOR_BASE_PATH = "xmp_editor_base_path"
+        private const val KEY_XMP_EDITOR_MAX_BATCH_SIZE = "xmp_editor_max_batch_size"
+        private const val KEY_XMP_EDITOR_DELIMITER = "xmp_editor_delimiter"
+        private const val KEY_XMP_EDITOR_USER_PREF = "xmp_editor_user_pref"
+        private const val KEY_XMP_EDITOR_LAST_FIVE = "xmp_editor_last_five"
     }
 
     var galleryViewMode: String
@@ -198,6 +216,110 @@ class PreferencesManager(context: Context) {
     var videoPathSuffix: String
         get() = prefs.getString(KEY_VIDEO_PATH_SUFFIX, "") ?: ""
         set(value) = prefs.edit { putString(KEY_VIDEO_PATH_SUFFIX, value) }
+
+    var serverThumbnailSizes: List<Int>
+        get() {
+            val raw = prefs.getString(KEY_SERVER_THUMBNAIL_SIZES, "") ?: ""
+            if (raw.isBlank()) return emptyList()
+            return raw.split(',')
+                .mapNotNull { it.trim().toIntOrNull() }
+                .filter { it > 0 }
+                .distinct()
+                .sorted()
+        }
+        set(value) {
+            val encoded = value.filter { it > 0 }.distinct().sorted().joinToString(",")
+            prefs.edit { putString(KEY_SERVER_THUMBNAIL_SIZES, encoded) }
+        }
+
+    var serverIconSize: Int
+        get() = prefs.getInt(KEY_SERVER_ICON_SIZE, 0)
+        set(value) = prefs.edit { putInt(KEY_SERVER_ICON_SIZE, value.coerceAtLeast(0)) }
+
+    var serverLivePhotoEnabled: Boolean
+        get() = prefs.getBoolean(KEY_SERVER_LIVE_PHOTO_ENABLED, false)
+        set(value) = prefs.edit { putBoolean(KEY_SERVER_LIVE_PHOTO_ENABLED, value) }
+
+    var smartSearchExtensionChecked: Boolean
+        get() = prefs.getBoolean(KEY_SMART_SEARCH_EXT_CHECKED, false)
+        set(value) = prefs.edit { putBoolean(KEY_SMART_SEARCH_EXT_CHECKED, value) }
+
+    var smartSearchExtensionInstalled: Boolean
+        get() = prefs.getBoolean(KEY_SMART_SEARCH_EXT_INSTALLED, false)
+        set(value) = prefs.edit { putBoolean(KEY_SMART_SEARCH_EXT_INSTALLED, value) }
+
+    var smartSearchExtensionId: String
+        get() = prefs.getString(KEY_SMART_SEARCH_EXT_ID, "") ?: ""
+        set(value) = prefs.edit { putString(KEY_SMART_SEARCH_EXT_ID, value) }
+
+    var smartSearchEndpoint: String
+        get() = prefs.getString(KEY_SMART_SEARCH_ENDPOINT, "") ?: ""
+        set(value) = prefs.edit { putString(KEY_SMART_SEARCH_ENDPOINT, value) }
+
+    /**
+     * Tri-state user preference for Smart Search when the extension is installed:
+     * -1 = auto (enabled by default whenever extension is detected), 1 = enabled, 0 = disabled.
+     */
+    var smartSearchUserPref: Int
+        get() = prefs.getInt(KEY_SMART_SEARCH_USER_PREF, -1)
+        set(value) = prefs.edit { putInt(KEY_SMART_SEARCH_USER_PREF, value) }
+
+    val isSmartSearchEffectivelyEnabled: Boolean
+        get() = smartSearchExtensionInstalled && smartSearchUserPref != 0
+
+    var xmpEditorExtensionChecked: Boolean
+        get() = prefs.getBoolean(KEY_XMP_EDITOR_EXT_CHECKED, false)
+        set(value) = prefs.edit { putBoolean(KEY_XMP_EDITOR_EXT_CHECKED, value) }
+
+    var xmpEditorExtensionInstalled: Boolean
+        get() = prefs.getBoolean(KEY_XMP_EDITOR_EXT_INSTALLED, false)
+        set(value) = prefs.edit { putBoolean(KEY_XMP_EDITOR_EXT_INSTALLED, value) }
+
+    var xmpEditorCanEdit: Boolean
+        get() = prefs.getBoolean(KEY_XMP_EDITOR_CAN_EDIT, false)
+        set(value) = prefs.edit { putBoolean(KEY_XMP_EDITOR_CAN_EDIT, value) }
+
+    var xmpEditorMinEditRole: Int
+        get() = prefs.getInt(KEY_XMP_EDITOR_MIN_EDIT_ROLE, UserRoles.ADMIN)
+        set(value) = prefs.edit { putInt(KEY_XMP_EDITOR_MIN_EDIT_ROLE, value) }
+
+    var xmpEditorFaceRecognitionEnabled: Boolean
+        get() = prefs.getBoolean(KEY_XMP_EDITOR_FACE_RECOGNITION, false)
+        set(value) = prefs.edit { putBoolean(KEY_XMP_EDITOR_FACE_RECOGNITION, value) }
+
+    var xmpEditorBasePath: String
+        get() = prefs.getString(KEY_XMP_EDITOR_BASE_PATH, "") ?: ""
+        set(value) = prefs.edit { putString(KEY_XMP_EDITOR_BASE_PATH, value) }
+
+    var xmpEditorMaxBatchSize: Int
+        get() = prefs.getInt(KEY_XMP_EDITOR_MAX_BATCH_SIZE, 100).coerceIn(1, 500)
+        set(value) = prefs.edit { putInt(KEY_XMP_EDITOR_MAX_BATCH_SIZE, value.coerceIn(1, 500)) }
+
+    var xmpEditorDelimiter: String
+        get() = prefs.getString(KEY_XMP_EDITOR_DELIMITER, "|") ?: "|"
+        set(value) = prefs.edit { putString(KEY_XMP_EDITOR_DELIMITER, value.ifEmpty { "|" }) }
+
+    /**
+     * Tri-state user preference for PiGallery2XMPEditor when installed and permitted:
+     * -1 = auto (enabled by default), 1 = enabled, 0 = disabled.
+     */
+    var xmpEditorUserPref: Int
+        get() = prefs.getInt(KEY_XMP_EDITOR_USER_PREF, -1)
+        set(value) = prefs.edit { putInt(KEY_XMP_EDITOR_USER_PREF, value) }
+
+    val isXmpEditorEffectivelyEnabled: Boolean
+        get() = xmpEditorExtensionInstalled && xmpEditorCanEdit && xmpEditorUserPref != 0
+
+    var xmpEditorLastFiveTags: List<String>
+        get() {
+            val raw = prefs.getString(KEY_XMP_EDITOR_LAST_FIVE, "") ?: ""
+            if (raw.isBlank()) return emptyList()
+            return raw.split('\n').map { it.trim() }.filter { it.isNotEmpty() }.take(5)
+        }
+        set(value) {
+            val encoded = value.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(5).joinToString("\n")
+            prefs.edit { putString(KEY_XMP_EDITOR_LAST_FIVE, encoded) }
+        }
 
     var showDirectoryItemCount: Boolean
         get() = prefs.getBoolean(KEY_SHOW_DIR_ITEM_COUNT, true)
@@ -432,6 +554,23 @@ class PreferencesManager(context: Context) {
             remove(KEY_SHARING_PASSWORD_PROTECTED)
             remove(KEY_SHARING_MIN_ROLE)
             remove(KEY_SHARING_AUTH_REQUIRED)
+            remove(KEY_SERVER_THUMBNAIL_SIZES)
+            remove(KEY_SERVER_ICON_SIZE)
+            remove(KEY_SERVER_LIVE_PHOTO_ENABLED)
+            remove(KEY_SMART_SEARCH_EXT_CHECKED)
+            remove(KEY_SMART_SEARCH_EXT_INSTALLED)
+            remove(KEY_SMART_SEARCH_EXT_ID)
+            remove(KEY_SMART_SEARCH_ENDPOINT)
+            remove(KEY_SMART_SEARCH_USER_PREF)
+            remove(KEY_XMP_EDITOR_EXT_CHECKED)
+            remove(KEY_XMP_EDITOR_EXT_INSTALLED)
+            remove(KEY_XMP_EDITOR_CAN_EDIT)
+            remove(KEY_XMP_EDITOR_MIN_EDIT_ROLE)
+            remove(KEY_XMP_EDITOR_FACE_RECOGNITION)
+            remove(KEY_XMP_EDITOR_BASE_PATH)
+            remove(KEY_XMP_EDITOR_MAX_BATCH_SIZE)
+            remove(KEY_XMP_EDITOR_DELIMITER)
+            remove(KEY_XMP_EDITOR_USER_PREF)
         }
     }
 

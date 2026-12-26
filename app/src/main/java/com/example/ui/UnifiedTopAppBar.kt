@@ -27,6 +27,8 @@ import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Deselect
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Info
@@ -55,6 +57,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -160,7 +163,9 @@ fun UnifiedGlobalTopAppBar(
     onOpenAbout: () -> Unit,
     onOpenSaveAlbum: (String) -> Unit,
     onOpenDeleteAlbum: (ApiAlbum) -> Unit,
-    onOpenShareDialog: (ShareTarget) -> Unit
+    onOpenShareDialog: (ShareTarget) -> Unit,
+    onOpenBatchMetadataEditor: () -> Unit = {},
+    onOpenFaceReview: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -293,6 +298,21 @@ fun UnifiedGlobalTopAppBar(
                             Icon(
                                 imageVector = if (allSelected) Icons.Default.Deselect else Icons.Default.SelectAll,
                                 contentDescription = stringResource(if (allSelected) R.string.deselect_all else R.string.select_all)
+                            )
+                        }
+                    }
+                    val isXmpEditorEnabledInSelect by viewModel.isXmpEditorEnabled.collectAsState()
+                    if (tvCapabilities.canUseXmpMetadataEditor(isXmpEditorEnabledInSelect)) {
+                        IconButton(
+                            onClick = onOpenBatchMetadataEditor,
+                            enabled = selectedMediaForShare.isNotEmpty(),
+                            modifier = Modifier
+                                .tvFocus(shape = CircleShape)
+                                .testTag("select_edit_metadata_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = stringResource(R.string.batch_edit_metadata)
                             )
                         }
                     }
@@ -500,6 +520,7 @@ fun UnifiedGlobalTopAppBar(
                         onOpenSaveAlbum = onOpenSaveAlbum,
                         onOpenDeleteAlbum = onOpenDeleteAlbum,
                         onOpenShareDialog = onOpenShareDialog,
+                        onOpenFaceReview = onOpenFaceReview,
                         onOpenAbout = onOpenAbout
                     )
                 }
@@ -654,6 +675,9 @@ private fun UnifiedTopBarTitleContent(
             }
         }
         if (activeTab == ActiveTab.GALLERY) {
+            val isSmartSearchEnabled by viewModel.isSmartSearchEnabled.collectAsState()
+            val isSmartSearchModeActive by viewModel.isSmartSearchModeActive.collectAsState()
+            val smartSearchActive = isSmartSearchEnabled && isSmartSearchModeActive
             val fieldDownTarget = if (showSearchSuggestions) {
                 if (searchQuery.isNotBlank()) searchQuickActionFocusRequester else searchSuggestionsFocusRequester
             } else {
@@ -671,11 +695,23 @@ private fun UnifiedTopBarTitleContent(
                     onTextFieldValueChange(newValue)
                     if (searchQuery != newValue.text) {
                         viewModel.updateSearchQueryText(newValue.text)
-                        viewModel.fetchSearchSuggestions(newValue.text)
+                        if (!smartSearchActive || com.example.data.SmartSearchExtensionHelper.isStructuredPiGalleryQuery(newValue.text)) {
+                            viewModel.fetchSearchSuggestions(newValue.text)
+                        } else {
+                            viewModel.searchSuggestions.value = emptyList()
+                        }
                         viewModel.showSearchSuggestions.value = true
                     }
                 },
-                placeholder = { Text(stringResource(R.string.search)) },
+                placeholder = {
+                    Text(
+                        stringResource(
+                            if (smartSearchActive) R.string.smart_search_placeholder else R.string.search
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = {
@@ -917,6 +953,7 @@ private fun UnifiedOverflowMenu(
     onOpenSaveAlbum: (String) -> Unit,
     onOpenDeleteAlbum: (ApiAlbum) -> Unit,
     onOpenShareDialog: (ShareTarget) -> Unit,
+    onOpenFaceReview: () -> Unit = {},
     onOpenAbout: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1148,7 +1185,28 @@ private fun UnifiedOverflowMenu(
                 )
             }
 
-            val hasGroup1Items = activeTab == ActiveTab.GALLERY || showDeleteAlbum || showTvRefresh
+            val isXmpEditorEnabled by viewModel.isXmpEditorEnabled.collectAsState()
+            val showFaceReview = activeTab == ActiveTab.PERSONS &&
+                tvCapabilities.canUseXmpMetadataEditor(isXmpEditorEnabled)
+            if (showFaceReview) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.face_check_title)) },
+                    onClick = {
+                        dismissMenuAndRun { onOpenFaceReview() }
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.Face,
+                            contentDescription = null
+                        )
+                    },
+                    modifier = Modifier
+                        .tvFocus(shape = RoundedCornerShape(8.dp))
+                        .testTag("menu_face_review")
+                )
+            }
+
+            val hasGroup1Items = activeTab == ActiveTab.GALLERY || showDeleteAlbum || showTvRefresh || showFaceReview
 
             // --- Group 2: Share Link Action ---
             val currentShareTarget: ShareTarget? = if (!tvCapabilities.allowShareLinks) null else when (activeTab) {

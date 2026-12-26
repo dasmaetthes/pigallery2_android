@@ -262,6 +262,9 @@ fun MediaViewerDialog(
 
     val slideshowDuration = viewModel.slideshowDuration.collectAsState().value
     var isSlideshowPlaying by remember { mutableStateOf(false) }
+    val isXmpEditorEnabled by viewModel.isXmpEditorEnabled.collectAsState()
+    val effectiveXmpEditorEnabled = tvCapabilities.canUseXmpMetadataEditor(isXmpEditorEnabled)
+    var showXmpMetadataEditor by remember { mutableStateOf(false) }
 
     // Intelligent Behavior-Analyzing Preloader
     var previousPage by remember { mutableIntStateOf(initialIndex) }
@@ -1253,6 +1256,27 @@ fun MediaViewerDialog(
                                             )
                                         }
                                     )
+                                    if (effectiveXmpEditorEnabled) {
+                                        DropdownMenuItem(
+                                            modifier = Modifier
+                                                .tvFocus(shape = RoundedCornerShape(8.dp))
+                                                .testTag("viewer_edit_metadata_menu_item"),
+                                            text = { Text(stringResource(R.string.edit_metadata)) },
+                                            onClick = {
+                                                if (showMoreMenu) {
+                                                    showMoreMenu = false
+                                                    isSlideshowPlaying = false
+                                                    showXmpMetadataEditor = true
+                                                }
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Default.Edit,
+                                                    contentDescription = null
+                                                )
+                                            }
+                                        )
+                                    }
                                     DropdownMenuItem(
                                         modifier = Modifier.tvFocus(shape = RoundedCornerShape(8.dp)),
                                         text = {
@@ -1633,6 +1657,14 @@ fun MediaViewerDialog(
                         }
                     }
                 }
+            }
+
+            if (showXmpMetadataEditor && effectiveXmpEditorEnabled) {
+                XmpMetadataEditorDialog(
+                    media = currentMedia,
+                    viewModel = viewModel,
+                    onDismiss = { showXmpMetadataEditor = false }
+                )
             }
         }
     }

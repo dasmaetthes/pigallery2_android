@@ -37,15 +37,18 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -607,6 +610,17 @@ private fun TvPlaybackAndGallerySettings(viewModel: GalleryViewModel) {
     val slideDuration by viewModel.slideshowDuration.collectAsState()
     val daysRange by viewModel.rediscoverDays.collectAsState()
     val peopleFallback by viewModel.peopleFallbackToKeywords.collectAsState()
+    val smartSearchInstalled by viewModel.isSmartSearchExtensionInstalled.collectAsState()
+    val smartSearchChecked by viewModel.isSmartSearchExtensionChecked.collectAsState()
+    val smartSearchChecking by viewModel.isSmartSearchChecking.collectAsState()
+    val smartSearchEnabled by viewModel.isSmartSearchEnabled.collectAsState()
+    val canToggleSmartSearch = smartSearchInstalled && !smartSearchChecking
+
+    LaunchedEffect(Unit) {
+        if (!smartSearchChecked) {
+            viewModel.checkSmartSearchExtension()
+        }
+    }
 
     TvSettingsCard(modifier = Modifier.testTag("tv_settings_playback_card")) {
         TvSettingsSectionHeader(title = stringResource(R.string.tv_settings_category_playback))
@@ -647,6 +661,46 @@ private fun TvPlaybackAndGallerySettings(viewModel: GalleryViewModel) {
             description = stringResource(R.string.keyword_fallback_persons_desc),
             checked = peopleFallback,
             onCheckedChange = { viewModel.setPeopleFallbackToKeywords(it) }
+        )
+
+        TvSettingsDivider()
+
+        val smartSearchDesc = when {
+            smartSearchChecking -> stringResource(R.string.smart_search_checking)
+            smartSearchInstalled -> stringResource(R.string.smart_search_desc)
+            else -> stringResource(R.string.smart_search_missing_extension_hint)
+        }
+        TvSettingsToggleRow(
+            title = stringResource(R.string.smart_search_title),
+            description = smartSearchDesc,
+            checked = smartSearchEnabled,
+            enabled = canToggleSmartSearch,
+            isErrorDescription = !smartSearchChecking && !smartSearchInstalled,
+            rowTestTag = "settings_smart_search_row",
+            switchTestTag = "settings_smart_search_switch",
+            trailingAction = {
+                IconButton(
+                    onClick = { viewModel.checkSmartSearchExtension(force = true) },
+                    enabled = !smartSearchChecking,
+                    modifier = Modifier
+                        .tvFocus(shape = CircleShape)
+                        .testTag("settings_smart_search_recheck_button")
+                ) {
+                    if (smartSearchChecking) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = stringResource(R.string.smart_search_recheck_cd),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
+            onCheckedChange = { viewModel.setSmartSearchEnabled(it) }
         )
     }
 }
@@ -922,6 +976,11 @@ private fun TvSettingsToggleRow(
     title: String,
     description: String,
     checked: Boolean,
+    enabled: Boolean = true,
+    isErrorDescription: Boolean = false,
+    rowTestTag: String? = null,
+    switchTestTag: String? = null,
+    trailingAction: (@Composable () -> Unit)? = null,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
@@ -929,9 +988,10 @@ private fun TvSettingsToggleRow(
             .fillMaxWidth()
             .defaultMinSize(minHeight = 52.dp)
             .clip(RoundedCornerShape(12.dp))
-            .tvFocus(shape = RoundedCornerShape(12.dp))
-            .clickable { onCheckedChange(!checked) }
-            .padding(vertical = 6.dp, horizontal = 8.dp),
+            .then(if (enabled) Modifier.tvFocus(shape = RoundedCornerShape(12.dp)) else Modifier)
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            .padding(vertical = 6.dp, horizontal = 8.dp)
+            .then(if (rowTestTag != null) Modifier.testTag(rowTestTag) else Modifier),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -939,19 +999,33 @@ private fun TvSettingsToggleRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.SemiBold,
+                color = if (enabled) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+                }
             )
             Text(
                 text = description,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (isErrorDescription) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
             )
         }
         Spacer(modifier = Modifier.width(12.dp))
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            trailingAction?.invoke()
+            Switch(
+                checked = checked,
+                enabled = enabled,
+                onCheckedChange = onCheckedChange,
+                modifier = if (switchTestTag != null) Modifier.testTag(switchTestTag) else Modifier
+            )
+        }
     }
 }
 

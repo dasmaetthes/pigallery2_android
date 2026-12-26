@@ -1,0 +1,574 @@
+@file:Suppress("UNCHECKED_CAST")
+package com.example.data
+
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+import java.net.URLEncoder
+
+/**
+ * REST client for the PiGallery2XMPEditor extension (/xmp endpoints).
+ * Reuses the app's configured OkHttpClient (SSL settings, connection pool) and session cookies/CSRF token.
+ */
+class XmpEditorApi(
+    private val prefs: PreferencesManager,
+    private val clientProvider: () -> OkHttpClient,
+    private val ensureCsrf: ((serverUrl: String, cookies: String, apiPrefix: String) -> Unit)? = null
+) {
+    private val moshi = Moshi.Builder()
+        .add(KotlinJsonAdapterFactory())
+        .build()
+    private val mapType = Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
+    private val mapAdapter = moshi.adapter<Map<String, Any?>>(mapType)
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    private fun isHtmlResponse(body: String): Boolean {
+        val trimmed = body.trimStart()
+        return trimmed.startsWith("<!DOCTYPE", ignoreCase = true) ||
+            trimmed.startsWith("<html", ignoreCase = true)
+    }
+
+    private fun extractErrorMessage(bodyString: String): String? {
+        if (bodyString.isBlank() || isHtmlResponse(bodyString)) return null
+        val parsed = try {
+            mapAdapter.fromJson(bodyString)
+        } catch (_: Exception) {
+            null
+        } ?: return null
+        val err = parsed["error"]
+        return when (err) {
+            is Map<*, *> -> err["message"]?.toString()?.takeIf { it.isNotBlank() }
+                ?: err["details"]?.toString()?.takeIf { it.isNotBlank() }
+            is String -> err.takeIf { it.isNotBlank() }
+            else -> parsed["message"]?.toString()?.takeIf { it.isNotBlank() }
+        }
+    }
+
+    private fun unwrapResultMap(bodyString: String): Map<*, *> {
+        if (bodyString.isBlank()) throw IOException("Server returned empty response.")
+        if (isHtmlResponse(bodyString)) {
+            throw IOException("Server returned HTML instead of JSON. Check your session or extension route.")
+        }
+        val parsed = try {
+            mapAdapter.fromJson(bodyString)
+        } catch (e: Exception) {
+            throw IOException("Failed to parse JSON response: ${e.message}")
+        } ?: throw IOException("Server returned invalid JSON.")
+
+        val errorObj = parsed["error"]
+        if (errorObj != null) {
+            val msg = (errorObj as? Map<*, *>)?.get("message")?.toString() ?: errorObj.toString()
+            throw IOException(msg)
+        }
+        return (parsed["result"] as? Map<*, *>) ?: parsed
+    }
+
+    private fun resolveBasePath(apiPrefix: String): String {
+        val saved = prefs.xmpEditorBasePath.trimEnd('/')
+        if (saved.isNotEmpty()) return saved
+        return "${apiPrefix.trimEnd('/')}/extension"
+    }
+
+    private fun buildRequest(
+        url: String,
+        cookies: String,
+        method: String = "GET",
+        jsonBody: Map<String, Any?>? = null,
+        includeCsrf: Boolean = false
+    ): Request {
+        val builder = Request.Builder().url(url)
+        if (cookies.isNotEmpty()) {
+            builder.addHeader("Cookie", cookies)
+        }
+        if (includeCsrf && prefs.csrfToken.isNotBlank()) {
+            builder.addHeader("CSRF-Token", prefs.csrfToken)
+        }
+        if (method == "POST") {
+            val payload = if (jsonBody != null) mapAdapter.toJson(jsonBody) else "{}"
+            builder.post(payload.toRequestBody(jsonMediaType))
+        } else {
+            builder.get()
+        }
+        return builder.build()
+    }
+
+    private fun executeJson(
+        url: String,
+        cookies: String,
+        method: String = "GET",
+        jsonBody: Map<String, Any?>? = null,
+        serverUrl: String = "",
+        apiPrefix: String = ""
+    ): Map<*, *> {
+        val isWrite = method != "GET"
+        if (isWrite && prefs.csrfToken.isBlank() && serverUrl.isNotBlank()) {
+            try {
+                ensureCsrf?.invoke(serverUrl, cookies, apiPrefix)
+            } catch (_: Exception) {
+                // Best effort CSRF refresh
+            }
+        }
+        val request = buildRequest(
+            url = url,
+            cookies = cookies,
+            method = method,
+            jsonBody = jsonBody,
+            includeCsrf = isWrite
+        )
+        clientProvider().newCall(request).execute().use { response ->
+            val bodyString = response.body?.string().orEmpty()
+            if (response.code == 401) {
+                throw UnauthorizedSessionException(
+                    extractErrorMessage(bodyString) ?: "Unauthorized. Session might have expired."
+                )
+            }
+            if (response.code == 403) {
+                throw IOException(
+                    extractErrorMessage(bodyString) ?: "Insufficient permissions for PiGallery2XMPEditor."
+                )
+            }
+            if (!response.isSuccessful) {
+                throw IOException(
+                    extractErrorMessage(bodyString) ?: "Server returned HTTP ${response.code}"
+                )
+            }
+            return unwrapResultMap(bodyString)
+        }
+    }
+
+    /**
+     * Detects whether PiGallery2XMPEditor is installed on the server and checks the logged-in user's
+     * permission (`canEdit` / `minEditRole` / `userRole`) via `GET <base>/xmp/capabilities`.
+     * Fail-closed: marks unavailable or non-editable when missing or unauthorized.
+     */
+    fun detectCapabilities(
+        serverUrl: String,
+        cookies: String,
+        apiPrefix: String
+    ): XmpCapabilities {
+        val sanitizedUrl = PiGalleryApi.ensureHttpUrl(serverUrl).trimEnd('/')
+        if (sanitizedUrl.isEmpty()) {
+            return XmpCapabilities(installed = false)
+        }
+
+        // Optional lightweight discovery from /extension/ui-config in case extension folder id differs
+        var discoveredId = ""
+        try {
+            val req = buildRequest("$sanitizedUrl${apiPrefix.trimEnd('/')}/extension/ui-config", cookies)
+            clientProvider().newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val body = resp.body?.string().orEmpty()
+                    if (body.isNotBlank() && !isHtmlResponse(body)) {
+                        val parsed = try { mapAdapter.fromJson(body) } catch (_: Exception) { null }
+                        val candidate = parsed?.get("result") ?: parsed
+                        discoveredId = XmpEditorHelper.discoverXmpExtensionIdFromConfig(candidate).orEmpty()
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // Non-fatal; proceed with standard /extension/xmp/capabilities probes
+        }
+
+        val probeBasePaths = XmpEditorHelper.buildCapabilitiesProbePaths(apiPrefix, discoveredId)
+        for (basePath in probeBasePaths) {
+            val url = "$sanitizedUrl$basePath/xmp/capabilities"
+            try {
+                clientProvider().newCall(buildRequest(url, cookies)).execute().use { response ->
+                    if (response.code == 401) {
+                        throw UnauthorizedSessionException("Unauthorized. Session might have expired.")
+                    }
+                    if (response.code == 403) {
+                        // Endpoint exists, but current user lacks even minimal role
+                        val denied = XmpCapabilities(
+                            installed = true,
+                            name = "PiGallery2XMPEditor",
+                            canEdit = false,
+                            minEditRole = UserRoles.ADMIN,
+                            userRole = prefs.userRole,
+                            basePath = basePath
+                        )
+                        persistCapabilities(denied)
+                        return denied
+                    }
+                    if (response.isSuccessful) {
+                        val body = response.body?.string().orEmpty()
+                        if (body.isNotBlank() && !isHtmlResponse(body)) {
+                            val parsed = try { mapAdapter.fromJson(body) } catch (_: Exception) { null }
+                            if (parsed != null && parsed["error"] == null) {
+                                val resultMap = (parsed["result"] as? Map<*, *>) ?: parsed
+                                val caps = XmpEditorHelper.parseCapabilitiesMap(resultMap, basePath)
+                                if (caps != null) {
+                                    persistCapabilities(caps)
+                                    return caps
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (auth: UnauthorizedSessionException) {
+                throw auth
+            } catch (_: Exception) {
+                // Try next probe candidate
+            }
+        }
+
+        val notInstalled = XmpCapabilities(installed = false, canEdit = false)
+        persistCapabilities(notInstalled)
+        return notInstalled
+    }
+
+    private fun persistCapabilities(caps: XmpCapabilities) {
+        prefs.xmpEditorExtensionChecked = true
+        prefs.xmpEditorExtensionInstalled = caps.installed
+        prefs.xmpEditorCanEdit = caps.installed && caps.canEdit
+        prefs.xmpEditorMinEditRole = caps.minEditRole
+        prefs.xmpEditorFaceRecognitionEnabled = caps.installed && caps.faceRecognitionEnabled
+        prefs.xmpEditorBasePath = caps.basePath
+        prefs.xmpEditorMaxBatchSize = caps.maxBatchSize
+        prefs.xmpEditorDelimiter = caps.delimiter
+    }
+
+    fun buildPreviewUrl(
+        serverUrl: String,
+        relativePath: String,
+        apiPrefix: String,
+        minSize: Int? = null
+    ): String {
+        val sanitizedUrl = PiGalleryApi.ensureHttpUrl(serverUrl).trimEnd('/')
+        if (sanitizedUrl.isEmpty()) return ""
+        val encoded = XmpEditorHelper.encodeMediaPathSegments(relativePath)
+        if (encoded.isEmpty()) return ""
+        val base = resolveBasePath(apiPrefix)
+        val suffix = if (minSize != null && minSize > 0) "?minSize=$minSize" else ""
+        return "$sanitizedUrl$base/xmp/preview/$encoded$suffix"
+    }
+
+    fun getPhotoMetadata(
+        serverUrl: String,
+        relativePath: String,
+        cookies: String,
+        apiPrefix: String
+    ): XmpPhotoMetadata {
+        val sanitizedUrl = PiGalleryApi.ensureHttpUrl(serverUrl).trimEnd('/')
+        val encoded = XmpEditorHelper.encodeMediaPathSegments(relativePath)
+        val url = "$sanitizedUrl${resolveBasePath(apiPrefix)}/xmp/photo/$encoded"
+        val map = executeJson(url = url, cookies = cookies)
+        return XmpEditorHelper.parsePhotoMetadata(relativePath, map)
+    }
+
+    fun savePhotoMetadata(
+        serverUrl: String,
+        relativePath: String,
+        cookies: String,
+        apiPrefix: String,
+        tags: List<String>,
+        newlyAdded: List<String>,
+        rating: Int,
+        faces: List<XmpFaceRegion>? = null,
+        dismissFaceIds: List<String>? = null
+    ): XmpSaveResult {
+        val sanitizedUrl = PiGalleryApi.ensureHttpUrl(serverUrl).trimEnd('/')
+        val encoded = XmpEditorHelper.encodeMediaPathSegments(relativePath)
+        val url = "$sanitizedUrl${resolveBasePath(apiPrefix)}/xmp/photo/$encoded"
+        val payload = LinkedHashMap<String, Any?>()
+        payload["tags"] = tags
+        payload["newlyAdded"] = newlyAdded
+        payload["rating"] = rating.coerceIn(0, 5)
+        if (faces != null) {
+            payload["faces"] = faces.map { f ->
+                LinkedHashMap<String, Any?>().apply {
+                    put("name", f.name)
+                    put("x", f.x)
+                    put("y", f.y)
+                    put("w", f.w)
+                    put("h", f.h)
+                    put("type", f.type)
+                    if (!f.id.isNullOrBlank()) {
+                        put("id", f.id)
+                    }
+                }
+            }
+        }
+        if (!dismissFaceIds.isNullOrEmpty()) {
+            payload["dismissFaceIds"] = dismissFaceIds
+        }
+
+        val map = executeJson(
+            url = url,
+            cookies = cookies,
+            method = "POST",
+            jsonBody = payload,
+            serverUrl = sanitizedUrl,
+            apiPrefix = apiPrefix
+        )
+        val savedTags = (map["tags"] as? List<*>)?.mapNotNull { it?.toString() } ?: tags
+        val savedRating = ((map["rating"] as? Number)?.toInt() ?: rating).coerceIn(0, 5)
+        val savedFaces = (map["faces"] as? Map<*, *>)?.let { XmpEditorHelper.parsePhotoFaces(it) }
+        return XmpSaveResult(
+            saved = (map["saved"] as? Boolean) ?: true,
+            dbSynced = (map["dbSynced"] as? Boolean) ?: false,
+            tags = savedTags,
+            rating = savedRating,
+            faces = savedFaces,
+            reloadGalleryAfterSave = (map["reloadGalleryAfterSave"] as? Boolean) ?: false
+        )
+    }
+
+    fun rescanPhotoFaces(
+        serverUrl: String,
+        relativePath: String,
+        cookies: String,
+        apiPrefix: String,
+        regions: List<XmpFaceRegion>
+    ): XmpPhotoFaces {
+        val sanitizedUrl = PiGalleryApi.ensureHttpUrl(serverUrl).trimEnd('/')
+        val encoded = XmpEditorHelper.encodeMediaPathSegments(relativePath)
+        val url = "$sanitizedUrl${resolveBasePath(apiPrefix)}/xmp/faces-rescan/$encoded"
+        val payload = mapOf(
+            "regions" to regions.map { f ->
+                LinkedHashMap<String, Any?>().apply {
+                    put("name", f.name)
+                    put("x", f.x)
+                    put("y", f.y)
+                    put("w", f.w)
+                    put("h", f.h)
+                    put("type", f.type)
+                    if (!f.id.isNullOrBlank()) {
+                        put("id", f.id)
+                    }
+                }
+            }
+        )
+        val map = executeJson(
+            url = url,
+            cookies = cookies,
+            method = "POST",
+            jsonBody = payload,
+            serverUrl = sanitizedUrl,
+            apiPrefix = apiPrefix
+        )
+        return XmpEditorHelper.parsePhotoFaces(map)
+    }
+
+    fun getTaxonomy(
+        serverUrl: String,
+        cookies: String,
+        apiPrefix: String,
+        query: String = "",
+        limit: Int = 500
+    ): XmpTaxonomy {
+        val sanitizedUrl = PiGalleryApi.ensureHttpUrl(serverUrl).trimEnd('/')
+        val params = ArrayList<String>()
+        if (query.isNotBlank()) {
+            params.add("q=${URLEncoder.encode(query.trim(), "UTF-8")}")
+        }
+        if (limit > 0) {
+            params.add("limit=$limit")
+        }
+        val querySuffix = if (params.isNotEmpty()) "?${params.joinToString("&")}" else ""
+        val url = "$sanitizedUrl${resolveBasePath(apiPrefix)}/xmp/taxonomy$querySuffix"
+        val map = executeJson(url = url, cookies = cookies)
+        return XmpEditorHelper.parseTaxonomy(map)
+    }
+
+    fun getPeople(
+        serverUrl: String,
+        cookies: String,
+        apiPrefix: String,
+        query: String = "",
+        limit: Int = 300
+    ): List<XmpKnownPerson> {
+        val sanitizedUrl = PiGalleryApi.ensureHttpUrl(serverUrl).trimEnd('/')
+        val params = ArrayList<String>()
+        if (query.isNotBlank()) {
+            params.add("q=${URLEncoder.encode(query.trim(), "UTF-8")}")
+        }
+        if (limit > 0) {
+            params.add("limit=$limit")
+        }
+        val querySuffix = if (params.isNotEmpty()) "?${params.joinToString("&")}" else ""
+        val url = "$sanitizedUrl${resolveBasePath(apiPrefix)}/xmp/people$querySuffix"
+        val map = executeJson(url = url, cookies = cookies)
+        return XmpEditorHelper.parseKnownPeople(map["people"])
+    }
+
+    fun batchUpdateMetadata(
+        serverUrl: String,
+        cookies: String,
+        apiPrefix: String,
+        items: List<String>,
+        addTags: List<String>,
+        removeTags: List<String>,
+        newlyAdded: List<String>,
+        rating: Int? = null
+    ): XmpBatchResult {
+        val sanitizedUrl = PiGalleryApi.ensureHttpUrl(serverUrl).trimEnd('/')
+        val url = "$sanitizedUrl${resolveBasePath(apiPrefix)}/xmp/batch"
+        val cleanItems = items.map { PiGalleryApi.cleanServerPath(it) }.filter { it.isNotEmpty() }.distinct()
+        if (cleanItems.isEmpty()) return XmpBatchResult(saved = 0, failed = 0)
+
+        val chunkSize = prefs.xmpEditorMaxBatchSize.coerceIn(1, 100)
+        var totalSaved = 0
+        var totalFailed = 0
+        val allResults = ArrayList<XmpBatchItemResult>()
+
+        for (chunk in cleanItems.chunked(chunkSize)) {
+            val payload = LinkedHashMap<String, Any?>()
+            payload["items"] = chunk
+            if (addTags.isNotEmpty()) payload["addTags"] = addTags
+            if (removeTags.isNotEmpty()) payload["removeTags"] = removeTags
+            if (newlyAdded.isNotEmpty()) payload["newlyAdded"] = newlyAdded
+            if (rating != null) payload["rating"] = rating.coerceIn(0, 5)
+
+            val map = executeJson(
+                url = url,
+                cookies = cookies,
+                method = "POST",
+                jsonBody = payload,
+                serverUrl = sanitizedUrl,
+                apiPrefix = apiPrefix
+            )
+            totalSaved += (map["saved"] as? Number)?.toInt() ?: 0
+            totalFailed += (map["failed"] as? Number)?.toInt() ?: 0
+            val resultsList = map["results"] as? List<*>
+            resultsList?.forEach { entry ->
+                val rm = entry as? Map<*, *> ?: return@forEach
+                allResults.add(
+                    XmpBatchItemResult(
+                        item = (rm["path"] ?: rm["item"])?.toString().orEmpty(),
+                        saved = (rm["saved"] as? Boolean) ?: false,
+                        error = rm["error"]?.toString()?.takeIf { it.isNotBlank() },
+                        tags = (rm["tags"] as? List<*>)?.mapNotNull { it?.toString() },
+                        rating = (rm["rating"] as? Number)?.toInt()
+                    )
+                )
+            }
+        }
+        return XmpBatchResult(saved = totalSaved, failed = totalFailed, results = allResults)
+    }
+
+    fun getFaceReviewOverview(
+        serverUrl: String,
+        cookies: String,
+        apiPrefix: String,
+        limit: Int = 500
+    ): XmpFaceReviewOverview {
+        val sanitizedUrl = PiGalleryApi.ensureHttpUrl(serverUrl).trimEnd('/')
+        val url = "$sanitizedUrl${resolveBasePath(apiPrefix)}/xmp/faces-review?limit=$limit"
+        val map = executeJson(url = url, cookies = cookies)
+        return XmpEditorHelper.parseFaceReviewOverview(map)
+    }
+
+    fun decideFaceReviews(
+        serverUrl: String,
+        cookies: String,
+        apiPrefix: String,
+        decisions: List<XmpFaceDecision>
+    ): XmpFaceDecisionResult {
+        if (decisions.isEmpty()) return XmpFaceDecisionResult()
+        val sanitizedUrl = PiGalleryApi.ensureHttpUrl(serverUrl).trimEnd('/')
+        val url = "$sanitizedUrl${resolveBasePath(apiPrefix)}/xmp/faces-review/decide"
+        var confirmed = 0
+        var dismissed = 0
+        var failed = 0
+        for (chunk in decisions.chunked(100)) {
+            val payload = mapOf(
+                "decisions" to chunk.map { d ->
+                    val m = LinkedHashMap<String, Any?>()
+                    m["id"] = d.id
+                    m["relativePath"] = d.relativePath
+                    m["action"] = d.action
+                    if (!d.name.isNullOrBlank()) m["name"] = d.name
+                    m
+                }
+            )
+            val map = executeJson(
+                url = url,
+                cookies = cookies,
+                method = "POST",
+                jsonBody = payload,
+                serverUrl = sanitizedUrl,
+                apiPrefix = apiPrefix
+            )
+            confirmed += (map["confirmed"] as? Number)?.toInt() ?: 0
+            dismissed += (map["dismissed"] as? Number)?.toInt() ?: 0
+            failed += (map["failed"] as? Number)?.toInt() ?: 0
+        }
+        return XmpFaceDecisionResult(confirmed = confirmed, dismissed = dismissed, failed = failed)
+    }
+
+    fun restoreDismissedFaces(
+        serverUrl: String,
+        cookies: String,
+        apiPrefix: String,
+        mode: String = "matched"
+    ): XmpRestoreDismissedResult {
+        val sanitizedUrl = PiGalleryApi.ensureHttpUrl(serverUrl).trimEnd('/')
+        val url = "$sanitizedUrl${resolveBasePath(apiPrefix)}/xmp/faces-review/restore-dismissed"
+        val payload = mapOf("mode" to if (mode == "all") "all" else "matched")
+        val map = executeJson(
+            url = url,
+            cookies = cookies,
+            method = "POST",
+            jsonBody = payload,
+            serverUrl = sanitizedUrl,
+            apiPrefix = apiPrefix
+        )
+        return XmpRestoreDismissedResult(
+            mode = map["mode"]?.toString().orEmpty().ifBlank { mode },
+            checked = (map["checked"] as? Number)?.toInt() ?: 0,
+            restored = (map["restored"] as? Number)?.toInt() ?: 0,
+            remainingDismissed = (map["remainingDismissed"] as? Number)?.toInt() ?: 0
+        )
+    }
+
+    fun cleanupFaceReviewDb(
+        serverUrl: String,
+        cookies: String,
+        apiPrefix: String
+    ): XmpCleanupFaceDbResult {
+        val sanitizedUrl = PiGalleryApi.ensureHttpUrl(serverUrl).trimEnd('/')
+        val url = "$sanitizedUrl${resolveBasePath(apiPrefix)}/xmp/faces-review/cleanup"
+        val map = executeJson(
+            url = url,
+            cookies = cookies,
+            method = "POST",
+            jsonBody = emptyMap(),
+            serverUrl = sanitizedUrl,
+            apiPrefix = apiPrefix
+        )
+        val statsMap = map["stats"] as? Map<*, *>
+        return XmpCleanupFaceDbResult(
+            checkedPaths = (map["checkedPaths"] as? Number)?.toInt() ?: 0,
+            removedPaths = (map["removedPaths"] as? Number)?.toInt() ?: 0,
+            removedFaces = (map["removedFaces"] as? Number)?.toInt() ?: 0,
+            scannedPhotos = (statsMap?.get("scannedPhotos") as? Number)?.toInt() ?: 0,
+            confirmedFaces = (statsMap?.get("confirmedFaces") as? Number)?.toInt() ?: 0,
+            pendingFaces = (statsMap?.get("pendingFaces") as? Number)?.toInt() ?: 0,
+            dismissedFaces = (statsMap?.get("dismissedFaces") as? Number)?.toInt() ?: 0
+        )
+    }
+
+    fun resetFaceReviewWorker(
+        serverUrl: String,
+        cookies: String,
+        apiPrefix: String
+    ): Boolean {
+        val sanitizedUrl = PiGalleryApi.ensureHttpUrl(serverUrl).trimEnd('/')
+        val url = "$sanitizedUrl${resolveBasePath(apiPrefix)}/xmp/faces-review/reset-worker"
+        executeJson(
+            url = url,
+            cookies = cookies,
+            method = "POST",
+            jsonBody = emptyMap(),
+            serverUrl = sanitizedUrl,
+            apiPrefix = apiPrefix
+        )
+        return true
+    }
+}

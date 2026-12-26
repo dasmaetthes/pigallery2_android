@@ -1,0 +1,1511 @@
+package com.example.ui
+
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.R
+import com.example.data.*
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+private sealed class FaceReviewRoute {
+    data object Overview : FaceReviewRoute()
+    data class Person(val name: String) : FaceReviewRoute()
+    data class Cluster(val clusterId: Int) : FaceReviewRoute()
+    data object Singles : FaceReviewRoute()
+    data object AllUnknown : FaceReviewRoute()
+}
+
+/**
+ * Face Check / Face Review screen matching PiGallery2XMPEditor (`face-review-page.js`).
+ * Opened from the Persons view 3-dot menu when PiGallery2XMPEditor is enabled and permitted.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun FaceReviewDialog(
+    viewModel: GalleryViewModel,
+    onDismiss: (madeChanges: Boolean) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+    fun showToast(message: String, duration: Int = Toast.LENGTH_SHORT) {
+        mainHandler.post { Toast.makeText(context, message, duration).show() }
+    }
+    val cookies = remember { viewModel.getCookiesHeader() }
+
+    var isLoading by remember { mutableStateOf(true) }
+    var isBusy by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var overview by remember { mutableStateOf<XmpFaceReviewOverview?>(null) }
+    var route by remember { mutableStateOf<FaceReviewRoute>(FaceReviewRoute.Overview) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var fullPhotoItemIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var assignPersonInput by remember { mutableStateOf("") }
+    var showOtherPersonBar by remember { mutableStateOf(false) }
+    var showRestoreMenu by remember { mutableStateOf(false) }
+    var pendingRestoreMode by remember { mutableStateOf<String?>(null) }
+    var unknownLimit by remember { mutableStateOf(500) }
+    var personSearchQuery by remember { mutableStateOf("") }
+    var madeChanges by remember { mutableStateOf(false) }
+
+    fun loadOverview(limit: Int = unknownLimit) {
+        isLoading = true
+        errorMessage = null
+        scope.launch {
+            viewModel.loadFaceReviewOverview(limit = limit)
+                .onSuccess { data ->
+                    overview = data
+                    isLoading = false
+                }
+                .onFailure { err ->
+                    errorMessage = err.localizedMessage ?: err.message ?: "Failed to load face review"
+                    isLoading = false
+                }
+        }
+    }
+
+    fun executeRestoreDismissed(mode: String) {
+        isBusy = true
+        scope.launch {
+            viewModel.restoreDismissedFaceReviews(mode)
+                .onSuccess { res ->
+                    isBusy = false
+                    val msg = if (res.restored > 0) {
+                        context.getString(R.string.face_review_restored_summary, res.restored)
+                    } else {
+                        context.getString(R.string.face_review_restored_none)
+                    }
+                    showToast(msg, Toast.LENGTH_SHORT)
+                    loadOverview()
+                }
+                .onFailure { err ->
+                    isBusy = false
+                    showToast(err.localizedMessage ?: "Restore failed", Toast.LENGTH_LONG)
+                }
+        }
+    }
+
+    fun executeCleanupDb() {
+        isBusy = true
+        scope.launch {
+            viewModel.cleanupFaceReviewDb()
+                .onSuccess { res ->
+                    isBusy = false
+                    overview = overview?.copy(
+                        scannedPhotos = res.scannedPhotos,
+                        confirmedFaces = res.confirmedFaces,
+                        pendingFaces = res.pendingFaces,
+                        dismissedFaces = res.dismissedFaces
+                    )
+                    if (res.removedPaths > 0 || res.removedFaces > 0) {
+                        showToast(
+                            context.getString(
+                                R.string.face_review_cleanup_done,
+                                res.removedPaths.coerceAtLeast(1),
+                                res.removedFaces
+                            ),
+                            Toast.LENGTH_SHORT
+                        )
+                        loadOverview()
+                    } else {
+                        showToast(
+                            context.getString(R.string.face_review_cleanup_clean),
+                            Toast.LENGTH_SHORT
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    isBusy = false
+                    showToast(err.localizedMessage ?: "Cleanup failed", Toast.LENGTH_LONG)
+                }
+        }
+    }
+
+    fun executeResetWorker() {
+        isBusy = true
+        scope.launch {
+            viewModel.resetFaceReviewWorker()
+                .onSuccess {
+                    isBusy = false
+                    showToast(
+                        context.getString(R.string.face_review_worker_restarted),
+                        Toast.LENGTH_SHORT
+                    )
+                    loadOverview()
+                }
+                .onFailure { err ->
+                    isBusy = false
+                    showToast(err.localizedMessage ?: "Restart failed", Toast.LENGTH_LONG)
+                }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        loadOverview()
+    }
+
+    fun openRoute(next: FaceReviewRoute) {
+        route = next
+        assignPersonInput = ""
+        showOtherPersonBar = false
+        fullPhotoItemIds = emptySet()
+        val data = overview
+        selectedIds = when (next) {
+            is FaceReviewRoute.Person -> data?.people
+                ?.firstOrNull { it.name == next.name }
+                ?.items?.map { it.id }?.toSet().orEmpty()
+            is FaceReviewRoute.Cluster -> data?.unknownClusters
+                ?.firstOrNull { it.clusterId == next.clusterId }
+                ?.items?.map { it.id }?.toSet().orEmpty()
+            FaceReviewRoute.Singles, FaceReviewRoute.AllUnknown, FaceReviewRoute.Overview -> emptySet()
+        }
+    }
+
+    fun applyOptimisticRemoval(decidedItems: List<XmpFaceReviewItem>) {
+        val current = overview ?: return
+        val decidedIdSet = decidedItems.map { it.id }.toSet()
+        fun shouldRemove(candidate: XmpFaceReviewItem): Boolean {
+            if (decidedIdSet.contains(candidate.id)) return true
+            return decidedItems.any { d ->
+                d.relativePath.equals(candidate.relativePath, ignoreCase = true) &&
+                    XmpEditorHelper.isSameFaceBox(d.x, d.y, d.w, d.h, candidate.x, candidate.y, candidate.w, candidate.h)
+            }
+        }
+
+        val updatedPeople = current.people.mapNotNull { group ->
+            val rem = group.items.filterNot { shouldRemove(it) }
+            if (rem.isEmpty()) null else group.copy(
+                items = rem,
+                pendingCount = rem.size,
+                photoCount = rem.map { it.relativePath }.distinct().size
+            )
+        }
+        val updatedClusters = current.unknownClusters.mapNotNull { cluster ->
+            val rem = cluster.items.filterNot { shouldRemove(it) }
+            if (rem.isEmpty()) null else cluster.copy(items = rem, count = rem.size)
+        }
+        val updatedSingles = current.unknownSingles.filterNot { shouldRemove(it) }
+        val totalMatched = updatedPeople.sumOf { it.pendingCount }
+        val prevLoadedUnknown = current.unknownClusters.sumOf { it.items.size } + current.unknownSingles.size
+        val nextLoadedUnknown = updatedClusters.sumOf { it.items.size } + updatedSingles.size
+        val removedUnknown = (prevLoadedUnknown - nextLoadedUnknown).coerceAtLeast(0)
+        val nextTotalUnknown = maxOf(nextLoadedUnknown, current.totalUnknownPending - removedUnknown)
+
+        overview = current.copy(
+            people = updatedPeople,
+            unknownClusters = updatedClusters,
+            unknownSingles = updatedSingles,
+            totalMatchedPending = totalMatched,
+            totalUnknownPending = nextTotalUnknown,
+            loadedUnknownPending = nextLoadedUnknown,
+            totalPending = totalMatched + nextTotalUnknown
+        )
+        selectedIds = selectedIds - decidedIdSet
+        val activeStillHasItems = when (val r = route) {
+            FaceReviewRoute.Overview -> true
+            is FaceReviewRoute.Person -> updatedPeople.any { it.name == r.name }
+            is FaceReviewRoute.Cluster -> updatedClusters.any { it.clusterId == r.clusterId }
+            FaceReviewRoute.Singles -> updatedSingles.isNotEmpty()
+            FaceReviewRoute.AllUnknown -> nextLoadedUnknown > 0
+        }
+        if (!activeStillHasItems) {
+            openRoute(FaceReviewRoute.Overview)
+        }
+    }
+
+    fun submitDecisions(items: List<XmpFaceReviewItem>, action: String, targetName: String? = null) {
+        if (isBusy || items.isEmpty()) return
+        val decisions = items.map { item ->
+            XmpFaceDecision(
+                id = item.id,
+                relativePath = item.relativePath,
+                action = action,
+                name = if (action == "confirm") targetName?.trim()?.takeIf { it.isNotEmpty() } ?: item.suggestedName else null
+            )
+        }
+        isBusy = true
+        scope.launch {
+            viewModel.submitFaceReviewDecisions(decisions)
+                .onSuccess { res ->
+                    isBusy = false
+                    madeChanges = true
+                    applyOptimisticRemoval(items)
+                    showToast(
+                        context.getString(R.string.face_review_decided_summary, res.confirmed, res.dismissed),
+                        Toast.LENGTH_SHORT
+                    )
+                }
+                .onFailure { err ->
+                    isBusy = false
+                    showToast(
+                        err.localizedMessage ?: err.message ?: "Action failed",
+                        Toast.LENGTH_LONG
+                    )
+                }
+        }
+    }
+
+    fun handleBack() {
+        if (route != FaceReviewRoute.Overview) {
+            openRoute(FaceReviewRoute.Overview)
+        } else {
+            onDismiss(madeChanges)
+        }
+    }
+
+    Dialog(
+        onDismissRequest = { handleBack() },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false
+        )
+    ) {
+        BackHandler { handleBack() }
+
+        Surface(
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("face_review_dialog"),
+            color = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+            ) {
+                val data = overview
+                val subtitle = when {
+                    data == null -> ""
+                    data.totalPending == 0 -> stringResource(R.string.face_review_all_caught_up)
+                    else -> stringResource(
+                        R.string.face_review_subtitle_counts,
+                        data.totalMatchedPending,
+                        data.totalUnknownPending
+                    )
+                }
+
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text(
+                                text = stringResource(R.string.face_review_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (subtitle.isNotEmpty()) {
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    },
+                    navigationIcon = {
+                        IconButton(
+                            onClick = { handleBack() },
+                            modifier = Modifier.testTag("face_review_nav_button")
+                        ) {
+                            Icon(
+                                imageVector = if (route == FaceReviewRoute.Overview) Icons.Default.Close
+                                else Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(
+                                    if (route == FaceReviewRoute.Overview) R.string.cancel
+                                    else R.string.face_review_overview
+                                )
+                            )
+                        }
+                    },
+                    actions = {
+                        if (data != null && data.enabled && (data.dismissedFaces > 0 || data.trackedPhotoCount > 0)) {
+                            Box {
+                                IconButton(
+                                    onClick = { showRestoreMenu = true },
+                                    enabled = !isBusy && !isLoading,
+                                    modifier = Modifier.testTag("face_review_restore_menu_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Restore,
+                                        contentDescription = stringResource(R.string.face_review_recheck_dismissed)
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showRestoreMenu,
+                                    onDismissRequest = { showRestoreMenu = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.face_review_recheck_matched)) },
+                                        enabled = data.dismissedFaces > 0,
+                                        onClick = {
+                                            showRestoreMenu = false
+                                            pendingRestoreMode = "matched"
+                                        },
+                                        modifier = Modifier.testTag("face_review_restore_matched_item")
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.face_review_recheck_all, data.dismissedFaces)) },
+                                        enabled = data.dismissedFaces > 0,
+                                        onClick = {
+                                            showRestoreMenu = false
+                                            pendingRestoreMode = "all"
+                                        },
+                                        modifier = Modifier.testTag("face_review_restore_all_item")
+                                    )
+                                    HorizontalDivider()
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.face_review_cleanup_menu_item)) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Default.CleaningServices,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        },
+                                        enabled = data.trackedPhotoCount > 0,
+                                        onClick = {
+                                            showRestoreMenu = false
+                                            pendingRestoreMode = "cleanup"
+                                        },
+                                        modifier = Modifier.testTag("face_review_cleanup_db_item")
+                                    )
+                                }
+                            }
+                        }
+                        IconButton(
+                            onClick = { loadOverview() },
+                            enabled = !isLoading && !isBusy,
+                            modifier = Modifier.testTag("face_review_refresh_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = stringResource(R.string.face_review_refresh_cd)
+                            )
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    )
+                )
+
+                if (isBusy) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+
+                if (!isLoading && errorMessage == null && data != null && data.enabled && !data.problem.isNullOrBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                            .testTag("face_review_problem_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = data.problem,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (data.status == "error" && data.workerRecoverable) {
+                                Button(
+                                    onClick = { executeResetWorker() },
+                                    enabled = !isBusy && !isLoading,
+                                    modifier = Modifier.testTag("face_review_restart_worker_button")
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.face_review_restart_worker),
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    when {
+                        isLoading -> {
+                            Column(
+                                modifier = Modifier.align(Alignment.Center),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                CircularProgressIndicator()
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Text(
+                                    text = stringResource(R.string.face_review_loading),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        errorMessage != null -> {
+                            Column(
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(44.dp)
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = errorMessage ?: "",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.error,
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
+                                FilledTonalButton(onClick = { loadOverview() }) {
+                                    Text(stringResource(R.string.retry))
+                                }
+                            }
+                        }
+
+                        data == null || !data.enabled -> {
+                            Column(
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.FaceRetouchingOff,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(52.dp)
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Text(
+                                    text = stringResource(R.string.face_review_disabled_title),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = data?.problem ?: stringResource(R.string.face_review_disabled_desc),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+
+                        data.totalPending == 0 -> {
+                            Column(
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircleOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(52.dp)
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Text(
+                                    text = stringResource(R.string.face_review_empty_title),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = stringResource(R.string.face_review_empty_desc),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+
+                        route == FaceReviewRoute.Overview -> {
+                            FaceReviewOverviewContent(
+                                overview = data,
+                                viewModel = viewModel,
+                                cookies = cookies,
+                                personSearchQuery = personSearchQuery,
+                                onPersonSearchQueryChange = { personSearchQuery = it },
+                                unknownLimit = unknownLimit,
+                                isBusy = isBusy || isLoading,
+                                onLoadMoreUnknown = {
+                                    val nextLimit = (unknownLimit + 500).coerceAtMost(5000)
+                                    unknownLimit = nextLimit
+                                    loadOverview(limit = nextLimit)
+                                },
+                                onOpenPerson = { openRoute(FaceReviewRoute.Person(it)) },
+                                onOpenCluster = { openRoute(FaceReviewRoute.Cluster(it)) },
+                                onOpenSingles = { openRoute(FaceReviewRoute.Singles) },
+                                onOpenAllUnknown = { openRoute(FaceReviewRoute.AllUnknown) }
+                            )
+                        }
+
+                        else -> {
+                            val currentItems: List<XmpFaceReviewItem>
+                            val detailTitle: String
+                            val isPersonMode: Boolean
+                            val activePersonName: String?
+                            when (val r = route) {
+                                is FaceReviewRoute.Person -> {
+                                    currentItems = data.people.firstOrNull { it.name == r.name }?.items.orEmpty()
+                                    detailTitle = r.name
+                                    isPersonMode = true
+                                    activePersonName = r.name
+                                }
+                                is FaceReviewRoute.Cluster -> {
+                                    currentItems = data.unknownClusters.firstOrNull { it.clusterId == r.clusterId }?.items.orEmpty()
+                                    detailTitle = stringResource(R.string.face_review_unknown_person_n, r.clusterId)
+                                    isPersonMode = false
+                                    activePersonName = null
+                                }
+                                FaceReviewRoute.Singles -> {
+                                    currentItems = data.unknownSingles
+                                    detailTitle = stringResource(R.string.face_review_singles_title)
+                                    isPersonMode = false
+                                    activePersonName = null
+                                }
+                                FaceReviewRoute.AllUnknown -> {
+                                    currentItems = data.unknownClusters.flatMap { it.items } + data.unknownSingles
+                                    detailTitle = stringResource(R.string.face_review_all_unknown_title)
+                                    isPersonMode = false
+                                    activePersonName = null
+                                }
+                                FaceReviewRoute.Overview -> {
+                                    currentItems = emptyList()
+                                    detailTitle = ""
+                                    isPersonMode = false
+                                    activePersonName = null
+                                }
+                            }
+
+                            FaceReviewDetailContent(
+                                title = detailTitle,
+                                isPersonMode = isPersonMode,
+                                items = currentItems,
+                                knownPeople = data.knownPeople,
+                                selectedIds = selectedIds,
+                                fullPhotoItemIds = fullPhotoItemIds,
+                                assignPersonInput = assignPersonInput,
+                                showOtherPersonBar = showOtherPersonBar,
+                                isBusy = isBusy,
+                                viewModel = viewModel,
+                                cookies = cookies,
+                                onToggleItemSelection = { id ->
+                                    selectedIds = if (selectedIds.contains(id)) selectedIds - id else selectedIds + id
+                                },
+                                onSelectAll = { selectedIds = currentItems.map { it.id }.toSet() },
+                                onClearSelection = { selectedIds = emptySet() },
+                                onToggleFullPhoto = { id ->
+                                    fullPhotoItemIds = if (fullPhotoItemIds.contains(id)) fullPhotoItemIds - id else fullPhotoItemIds + id
+                                },
+                                onAssignPersonInputChange = { assignPersonInput = it },
+                                onToggleOtherPersonBar = { showOtherPersonBar = !showOtherPersonBar },
+                                onConfirmSelected = {
+                                    val chosen = currentItems.filter { selectedIds.contains(it.id) }
+                                    submitDecisions(chosen, "confirm", activePersonName)
+                                },
+                                onAssignSelectedToPerson = { personName ->
+                                    val chosen = currentItems.filter { selectedIds.contains(it.id) }
+                                    if (personName.isNotBlank() && chosen.isNotEmpty()) {
+                                        submitDecisions(chosen, "confirm", personName)
+                                    }
+                                },
+                                onDismissSelected = {
+                                    val chosen = currentItems.filter { selectedIds.contains(it.id) }
+                                    submitDecisions(chosen, "dismiss", null)
+                                },
+                                onQuickConfirmSingle = { item ->
+                                    submitDecisions(listOf(item), "confirm", activePersonName ?: item.suggestedName)
+                                },
+                                onQuickDismissSingle = { item ->
+                                    submitDecisions(listOf(item), "dismiss", null)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            val restoreMode = pendingRestoreMode
+            if (restoreMode != null) {
+                val isCleanup = restoreMode == "cleanup"
+                val isRestoreAll = restoreMode == "all"
+                AlertDialog(
+                    onDismissRequest = { pendingRestoreMode = null },
+                    icon = {
+                        Icon(
+                            imageVector = if (isCleanup) Icons.Default.CleaningServices else Icons.Default.Restore,
+                            contentDescription = null
+                        )
+                    },
+                    title = {
+                        Text(
+                            when {
+                                isCleanup -> stringResource(R.string.face_review_cleanup_confirm_title)
+                                isRestoreAll -> stringResource(R.string.face_review_restore_all_confirm_title)
+                                else -> stringResource(R.string.face_review_restore_confirm_title)
+                            }
+                        )
+                    },
+                    text = {
+                        Text(
+                            when {
+                                isCleanup -> stringResource(
+                                    R.string.face_review_cleanup_confirm_message,
+                                    overview?.trackedPhotoCount ?: 0
+                                )
+                                isRestoreAll -> stringResource(
+                                    R.string.face_review_restore_all_confirm_message,
+                                    overview?.dismissedFaces ?: 0
+                                )
+                                else -> stringResource(R.string.face_review_restore_matched_confirm_message)
+                            }
+                        )
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                pendingRestoreMode = null
+                                if (isCleanup) {
+                                    executeCleanupDb()
+                                } else {
+                                    executeRestoreDismissed(restoreMode)
+                                }
+                            },
+                            colors = if (isRestoreAll) {
+                                ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.error,
+                                    contentColor = MaterialTheme.colorScheme.onError
+                                )
+                            } else {
+                                ButtonDefaults.buttonColors()
+                            },
+                            modifier = Modifier.testTag("face_review_restore_confirm_button")
+                        ) {
+                            Text(
+                                when {
+                                    isCleanup -> stringResource(R.string.face_review_cleanup_confirm_button)
+                                    isRestoreAll -> stringResource(R.string.face_review_restore_all_confirm_button)
+                                    else -> stringResource(R.string.face_review_restore_confirm_button)
+                                }
+                            )
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(
+                            onClick = { pendingRestoreMode = null },
+                            modifier = Modifier.testTag("face_review_restore_cancel_button")
+                        ) {
+                            Text(stringResource(R.string.cancel))
+                        }
+                    },
+                    modifier = Modifier.testTag("face_review_restore_confirm_dialog")
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FaceReviewOverviewContent(
+    overview: XmpFaceReviewOverview,
+    viewModel: GalleryViewModel,
+    cookies: String,
+    personSearchQuery: String,
+    onPersonSearchQueryChange: (String) -> Unit,
+    unknownLimit: Int,
+    isBusy: Boolean,
+    onLoadMoreUnknown: () -> Unit,
+    onOpenPerson: (String) -> Unit,
+    onOpenCluster: (Int) -> Unit,
+    onOpenSingles: () -> Unit,
+    onOpenAllUnknown: () -> Unit
+) {
+    val trimmedQuery = personSearchQuery.trim()
+    val filteredPeople = remember(overview.people, trimmedQuery) {
+        if (trimmedQuery.isEmpty()) overview.people
+        else overview.people.filter { it.name.contains(trimmedQuery, ignoreCase = true) }
+    }
+    val showPersonFilter = overview.people.size >= 3 || personSearchQuery.isNotEmpty()
+    val isUnknownCapped = overview.loadedUnknownPending > 0 && overview.loadedUnknownPending < overview.totalUnknownPending
+
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(minSize = 152.dp),
+        contentPadding = PaddingValues(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("face_review_overview_grid")
+    ) {
+        // Section 1: Known people waiting for confirmation
+        if (overview.people.isNotEmpty()) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.face_review_known_section, overview.totalMatchedPending),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    if (showPersonFilter) {
+                        OutlinedTextField(
+                            value = personSearchQuery,
+                            onValueChange = onPersonSearchQueryChange,
+                            placeholder = {
+                                Text(
+                                    text = stringResource(R.string.face_review_filter_people_placeholder),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Search,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            trailingIcon = if (personSearchQuery.isNotEmpty()) {
+                                {
+                                    IconButton(
+                                        onClick = { onPersonSearchQueryChange("") },
+                                        modifier = Modifier.testTag("face_review_person_search_clear_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = stringResource(R.string.clear),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            } else null,
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("face_review_person_search_input")
+                        )
+                    }
+                }
+            }
+            if (filteredPeople.isEmpty() && trimmedQuery.isNotEmpty()) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Text(
+                        text = stringResource(R.string.face_review_filter_people_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .padding(vertical = 8.dp)
+                            .testTag("face_review_filter_people_empty")
+                    )
+                }
+            } else {
+                items(filteredPeople, key = { "person_${it.name}" }) { person ->
+                    val sample = person.items.firstOrNull()
+                    Card(
+                        onClick = { onOpenPerson(person.name) },
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("face_review_person_card_${person.name}")
+                    ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (sample != null) {
+                            FaceCropThumbnail(
+                                imageUrl = viewModel.getXmpPreviewUrl(sample.relativePath),
+                                cookies = cookies,
+                                faceX = sample.x,
+                                faceY = sample.y,
+                                faceW = sample.w,
+                                faceH = sample.h,
+                                contentDescription = person.name,
+                                modifier = Modifier
+                                    .size(88.dp)
+                                    .clip(CircleShape)
+                            )
+                        }
+                        Text(
+                            text = person.name,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = RoundedCornerShape(999.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.face_review_waiting_count, person.pendingCount),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.face_review_confirmed_count, person.confirmedCount),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            }
+        }
+
+        // Section 2: New unknown faces
+        val hasUnknown = overview.unknownClusters.isNotEmpty() || overview.unknownSingles.isNotEmpty()
+        if (hasUnknown) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (isUnknownCapped) {
+                            stringResource(
+                                R.string.face_review_unknown_section_capped,
+                                overview.totalUnknownPending,
+                                overview.loadedUnknownPending
+                            )
+                        } else {
+                            stringResource(R.string.face_review_unknown_section, overview.totalUnknownPending)
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilledTonalButton(
+                        onClick = onOpenAllUnknown,
+                        modifier = Modifier.testTag("face_review_review_all_button")
+                    ) {
+                        Text(
+                            if (isUnknownCapped) {
+                                stringResource(R.string.face_review_review_loaded, overview.loadedUnknownPending)
+                            } else {
+                                stringResource(R.string.face_review_review_all, overview.loadedUnknownPending)
+                            }
+                        )
+                    }
+                }
+            }
+
+            items(overview.unknownClusters, key = { "cluster_${it.clusterId}" }) { cluster ->
+                Card(
+                    onClick = { onOpenCluster(cluster.clusterId) },
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("face_review_cluster_card_${cluster.clusterId}")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FaceReviewCollage(
+                            items = cluster.items.take(4),
+                            viewModel = viewModel,
+                            cookies = cookies
+                        )
+                        Text(
+                            text = stringResource(R.string.face_review_unknown_person_n, cluster.clusterId),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = stringResource(R.string.face_review_similar_photos, cluster.count),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            if (overview.unknownSingles.isNotEmpty()) {
+                item(key = "unknown_singles") {
+                    Card(
+                        onClick = onOpenSingles,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("face_review_singles_card")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FaceReviewCollage(
+                                items = overview.unknownSingles.take(4),
+                                viewModel = viewModel,
+                                cookies = cookies
+                            )
+                            Text(
+                                text = stringResource(R.string.face_review_singles_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = stringResource(R.string.face_review_singles_count, overview.unknownSingles.size),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (isUnknownCapped && unknownLimit < 5000) {
+                val step = minOf(
+                    500,
+                    maxOf(1, overview.totalUnknownPending - overview.loadedUnknownPending),
+                    5000 - unknownLimit
+                )
+                item(span = { GridItemSpan(maxLineSpan) }, key = "load_more_unknown") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        OutlinedButton(
+                            onClick = onLoadMoreUnknown,
+                            enabled = !isBusy,
+                            modifier = Modifier.testTag("face_review_load_more_unknown_button")
+                        ) {
+                            Text(stringResource(R.string.face_review_load_more_unknown, step))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FaceReviewCollage(
+    items: List<XmpFaceReviewItem>,
+    viewModel: GalleryViewModel,
+    cookies: String
+) {
+    Box(
+        modifier = Modifier
+            .size(104.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+    ) {
+        if (items.size <= 1) {
+            val single = items.firstOrNull()
+            if (single != null) {
+                FaceCropThumbnail(
+                    imageUrl = viewModel.getXmpPreviewUrl(single.relativePath),
+                    cookies = cookies,
+                    faceX = single.x,
+                    faceY = single.y,
+                    faceW = single.w,
+                    faceH = single.h,
+                    contentDescription = single.fileName,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        } else {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    items.getOrNull(0)?.let { item ->
+                        FaceCropThumbnail(
+                            imageUrl = viewModel.getXmpPreviewUrl(item.relativePath),
+                            cookies = cookies,
+                            faceX = item.x,
+                            faceY = item.y,
+                            faceW = item.w,
+                            faceH = item.h,
+                            contentDescription = item.fileName,
+                            modifier = Modifier.weight(1f).fillMaxHeight()
+                        )
+                    }
+                    items.getOrNull(1)?.let { item ->
+                        FaceCropThumbnail(
+                            imageUrl = viewModel.getXmpPreviewUrl(item.relativePath),
+                            cookies = cookies,
+                            faceX = item.x,
+                            faceY = item.y,
+                            faceW = item.w,
+                            faceH = item.h,
+                            contentDescription = item.fileName,
+                            modifier = Modifier.weight(1f).fillMaxHeight()
+                        )
+                    }
+                }
+                if (items.size > 2) {
+                    Row(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        items.getOrNull(2)?.let { item ->
+                            FaceCropThumbnail(
+                                imageUrl = viewModel.getXmpPreviewUrl(item.relativePath),
+                                cookies = cookies,
+                                faceX = item.x,
+                                faceY = item.y,
+                                faceW = item.w,
+                                faceH = item.h,
+                                contentDescription = item.fileName,
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                            )
+                        }
+                        items.getOrNull(3)?.let { item ->
+                            FaceCropThumbnail(
+                                imageUrl = viewModel.getXmpPreviewUrl(item.relativePath),
+                                cookies = cookies,
+                                faceX = item.x,
+                                faceY = item.y,
+                                faceW = item.w,
+                                faceH = item.h,
+                                contentDescription = item.fileName,
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                            )
+                        } ?: Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FaceReviewDetailContent(
+    title: String,
+    isPersonMode: Boolean,
+    items: List<XmpFaceReviewItem>,
+    knownPeople: List<XmpKnownPerson>,
+    selectedIds: Set<String>,
+    fullPhotoItemIds: Set<String>,
+    assignPersonInput: String,
+    showOtherPersonBar: Boolean,
+    isBusy: Boolean,
+    viewModel: GalleryViewModel,
+    cookies: String,
+    onToggleItemSelection: (String) -> Unit,
+    onSelectAll: () -> Unit,
+    onClearSelection: () -> Unit,
+    onToggleFullPhoto: (String) -> Unit,
+    onAssignPersonInputChange: (String) -> Unit,
+    onToggleOtherPersonBar: () -> Unit,
+    onConfirmSelected: () -> Unit,
+    onAssignSelectedToPerson: (String) -> Unit,
+    onDismissSelected: () -> Unit,
+    onQuickConfirmSingle: (XmpFaceReviewItem) -> Unit,
+    onQuickDismissSingle: (XmpFaceReviewItem) -> Unit
+) {
+    val selectedCount = items.count { selectedIds.contains(it.id) }
+    val newPersonTemplate = stringResource(R.string.xmp_face_new_person)
+    val personOptions = remember(assignPersonInput, knownPeople) {
+        buildPersonAutocompleteOptions(
+            query = assignPersonInput,
+            people = knownPeople,
+            createNewLabel = { String.format(newPersonTemplate, it) }
+        )
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Sticky action bar
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            tonalElevation = 2.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = stringResource(R.string.face_review_selected_counter, selectedCount, items.size),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = onSelectAll, enabled = !isBusy) {
+                            Text(stringResource(R.string.face_review_select_all))
+                        }
+                        TextButton(onClick = onClearSelection, enabled = !isBusy && selectedCount > 0) {
+                            Text(stringResource(R.string.face_review_clear_selection))
+                        }
+                    }
+                }
+
+                if (isPersonMode) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Button(
+                            onClick = onConfirmSelected,
+                            enabled = !isBusy && selectedCount > 0,
+                            modifier = Modifier.testTag("face_review_confirm_button")
+                        ) {
+                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(stringResource(R.string.face_review_confirm))
+                        }
+                        FilledTonalButton(
+                            onClick = onToggleOtherPersonBar,
+                            enabled = !isBusy && selectedCount > 0,
+                            modifier = Modifier.testTag("face_review_other_person_toggle")
+                        ) {
+                            Text(stringResource(R.string.face_review_other_person))
+                        }
+                        OutlinedButton(
+                            onClick = onDismissSelected,
+                            enabled = !isBusy && selectedCount > 0,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            modifier = Modifier.testTag("face_review_dismiss_button")
+                        ) {
+                            Text(stringResource(R.string.face_review_dismiss))
+                        }
+                    }
+
+                    if (showOtherPersonBar) {
+                        XmpAutocompleteField(
+                            query = assignPersonInput,
+                            onQueryChange = onAssignPersonInputChange,
+                            options = personOptions,
+                            onSelect = { onAssignSelectedToPerson(it.value) },
+                            placeholder = stringResource(R.string.xmp_face_person_placeholder),
+                            inputTestTag = "face_review_other_person_input",
+                            enabled = !isBusy,
+                            onSubmitRaw = { onAssignSelectedToPerson(assignPersonInput) }
+                        )
+                        Button(
+                            onClick = { onAssignSelectedToPerson(assignPersonInput) },
+                            enabled = !isBusy && selectedCount > 0 && assignPersonInput.isNotBlank(),
+                            modifier = Modifier.testTag("face_review_assign_other_button")
+                        ) {
+                            Text(stringResource(R.string.face_review_assign_confirm))
+                        }
+                    }
+                } else {
+                    XmpAutocompleteField(
+                        query = assignPersonInput,
+                        onQueryChange = onAssignPersonInputChange,
+                        options = personOptions,
+                        onSelect = { opt ->
+                            onAssignPersonInputChange(opt.value)
+                            if (selectedCount > 0) {
+                                onAssignSelectedToPerson(opt.value)
+                            }
+                        },
+                        placeholder = stringResource(R.string.xmp_face_person_placeholder),
+                        inputTestTag = "face_review_assign_person_input",
+                        enabled = !isBusy,
+                        onSubmitRaw = { onAssignSelectedToPerson(assignPersonInput) }
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(
+                            onClick = { onAssignSelectedToPerson(assignPersonInput) },
+                            enabled = !isBusy && selectedCount > 0 && assignPersonInput.isNotBlank(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("face_review_assign_confirm_button")
+                        ) {
+                            Text(stringResource(R.string.face_review_assign_confirm), maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onDismissSelected,
+                            enabled = !isBusy && selectedCount > 0,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            modifier = Modifier.testTag("face_review_dismiss_button")
+                        ) {
+                            Text(stringResource(R.string.face_review_dismiss))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Face cards grid
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = 160.dp),
+            contentPadding = PaddingValues(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .testTag("face_review_detail_grid")
+        ) {
+            items(items, key = { it.id }) { item ->
+                val isSelected = selectedIds.contains(item.id)
+                val showFull = fullPhotoItemIds.contains(item.id)
+                val previewUrl = remember(item.relativePath, showFull) {
+                    viewModel.getXmpPreviewUrl(item.relativePath, minSize = if (showFull) 960 else null)
+                }
+
+                Card(
+                    onClick = { onToggleItemSelection(item.id) },
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(
+                        width = if (isSelected) 2.5.dp else 1.dp,
+                        color = if (isSelected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                    ),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("face_review_item_${item.id}")
+                ) {
+                    Column {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(1f)
+                        ) {
+                            FaceCropThumbnail(
+                                imageUrl = previewUrl,
+                                cookies = cookies,
+                                faceX = item.x,
+                                faceY = item.y,
+                                faceW = item.w,
+                                faceH = item.h,
+                                showFullPhoto = showFull,
+                                contentDescription = item.fileName,
+                                modifier = Modifier.fillMaxSize()
+                            )
+
+                            // Top-start selection indicator + confidence
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (isSelected) MaterialTheme.colorScheme.primary
+                                            else Color.Black.copy(alpha = 0.5f)
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                                if (isPersonMode && item.confidence > 0f) {
+                                    Surface(
+                                        color = Color.Black.copy(alpha = 0.65f),
+                                        shape = RoundedCornerShape(999.dp)
+                                    ) {
+                                        Text(
+                                            text = "${(item.confidence * 100).roundToInt()}%",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Top-end Full photo / Face crop toggle
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.68f),
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .clickable { onToggleFullPhoto(item.id) }
+                                    .testTag("face_review_toggle_full_${item.id}")
+                            ) {
+                                Text(
+                                    text = stringResource(
+                                        if (showFull) R.string.face_review_face_crop else R.string.face_review_full_photo
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+
+                            if (item.mediaType.equals("video", ignoreCase = true)) {
+                                Surface(
+                                    color = Color.Black.copy(alpha = 0.68f),
+                                    shape = RoundedCornerShape(6.dp),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .padding(6.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.face_review_video_badge),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = item.fileName,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (item.folderName.isNotEmpty()) {
+                                Text(
+                                    text = item.folderName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (isPersonMode) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    FilledTonalIconButton(
+                                        onClick = { onQuickConfirmSingle(item) },
+                                        enabled = !isBusy,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = stringResource(R.string.face_review_confirm),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    OutlinedIconButton(
+                                        onClick = { onQuickDismissSingle(item) },
+                                        enabled = !isBusy,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = stringResource(R.string.face_review_dismiss),
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

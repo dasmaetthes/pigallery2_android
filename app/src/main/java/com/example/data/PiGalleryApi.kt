@@ -7,6 +7,9 @@ import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import okhttp3.Cache
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -82,7 +85,10 @@ data class ApiDirectory(
     val path: String,
     val directories: List<ApiSubFolder>?,
     val media: List<ApiMedia>?,
-    val resultOverflow: Boolean = false
+    val resultOverflow: Boolean = false,
+    val lastModified: Long? = null,
+    val lastScanned: Long? = null,
+    val notModified: Boolean = false
 )
 
 data class ApiSubFolder(
@@ -90,7 +96,9 @@ data class ApiSubFolder(
     val name: String,
     val path: String,
     val mediaCount: Int?,
-    val cache: ApiSubFolderCache? = null
+    val cache: ApiSubFolderCache? = null,
+    val lastModified: Long? = null,
+    val lastScanned: Long? = null
 )
 
 data class ApiSubFolderCache(
@@ -356,17 +364,33 @@ class PiGalleryApi(private val context: android.content.Context) {
 
         val fileSize = (metaMap["fileSize"] as? Number ?: metaMap["file_size"] as? Number ?: metaMap["s"] as? Number ?: metaMap["fs"] as? Number)?.toLong()
 
+        val livePhotoObj = (metaMap["livePhoto"] as? Map<*, *>) ?: (metaMap["lp"] as? Map<*, *>)
+        val livePhotoString = (metaMap["livePhoto"] as? String)?.takeIf { it.isNotBlank() }
+            ?: (metaMap["lp"] as? String)?.takeIf { it.isNotBlank() }
+        val livePhotoFromObj = livePhotoObj?.let { obj ->
+            (obj["video"] as? String)?.takeIf { it.isNotBlank() }
+                ?: (obj["videoPath"] as? String)?.takeIf { it.isNotBlank() }
+                ?: (obj["path"] as? String)?.takeIf { it.isNotBlank() }
+                ?: (obj["name"] as? String)?.takeIf { it.isNotBlank() }
+                ?: (obj["file"] as? String)?.takeIf { it.isNotBlank() }
+        }
+
+        val liveVideoPath = (metaMap["liveVideoPath"] as? String)?.takeIf { it.isNotBlank() }
+            ?: (metaMap["livePhotoVideoPath"] as? String)?.takeIf { it.isNotBlank() }
+            ?: (metaMap["livePhotoVideo"] as? String)?.takeIf { it.isNotBlank() }
+            ?: (metaMap["liveVideo"] as? String)?.takeIf { it.isNotBlank() }
+            ?: (metaMap["pairedVideo"] as? String)?.takeIf { it.isNotBlank() }
+            ?: (metaMap["companion"] as? String)?.takeIf { it.isNotBlank() }
+            ?: livePhotoFromObj
+            ?: livePhotoString
+            ?: (metaMap["contentIdentifier"] as? String)?.takeIf { it.isNotBlank() }
+
         val isLivePhoto = (metaMap["isLivePhoto"] as? Boolean)
             ?: (metaMap["livePhoto"] as? Boolean)
             ?: (metaMap["lp"] as? Boolean)
             ?: (metaMap["live"] as? Boolean)
             ?: (metaMap["motionPhoto"] as? Boolean)
-        val liveVideoPath = (metaMap["liveVideoPath"] as? String)
-            ?: (metaMap["livePhotoVideo"] as? String)
-            ?: (metaMap["liveVideo"] as? String)
-            ?: (metaMap["pairedVideo"] as? String)
-            ?: (metaMap["companion"] as? String)
-            ?: (metaMap["contentIdentifier"] as? String)
+            ?: if (livePhotoObj != null || livePhotoString != null) true else null
 
         return ApiMediaMetadata(size, creationDate, creationDateOffset, cameraData, keywords, faces, duration, gps, fileSize, isLivePhoto, liveVideoPath)
     }
@@ -425,8 +449,25 @@ class PiGalleryApi(private val context: android.content.Context) {
         client = buildHttpClient(currentAllowInsecureSsl)
     }
 
+    val xmpEditorApi: XmpEditorApi by lazy {
+        XmpEditorApi(
+            prefs = prefs,
+            clientProvider = { client },
+            ensureCsrf = { url, cookies, prefix ->
+                fetchCurrentUserSession(url, cookies, prefix)
+            }
+        )
+    }
+
     private fun buildHttpClient(allowInsecure: Boolean): OkHttpClient {
+        val dispatcher = Dispatcher().apply {
+            maxRequests = 32
+            maxRequestsPerHost = 12
+        }
         val builder = OkHttpClient.Builder()
+            .dispatcher(dispatcher)
+            .connectionPool(ConnectionPool(10, 3, TimeUnit.MINUTES))
+            .retryOnConnectionFailure(true)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             
@@ -786,6 +827,16 @@ class PiGalleryApi(private val context: android.content.Context) {
         if (!configLoaded && !prefs.sharingConfigLoaded && prefs.userRole >= UserRoles.USER) {
             probeSharingSupport(sanitizedUrl, cookies, apiPrefix)
         }
+        try {
+            detectSmartSearchExtension(sanitizedUrl, cookies, apiPrefix)
+        } catch (_: Exception) {
+            // Keep previously detected extension availability on transient failure
+        }
+        try {
+            xmpEditorApi.detectCapabilities(sanitizedUrl, cookies, apiPrefix)
+        } catch (_: Exception) {
+            // Keep previously detected XMP editor availability on transient failure
+        }
         return loginResult
     }
 
@@ -1042,6 +1093,55 @@ class PiGalleryApi(private val context: android.content.Context) {
             }
         }
 
+        var parsedThumbnailSizes: List<Int>? = null
+        var parsedIconSize: Int? = null
+        var parsedLivePhotoEnabled: Boolean? = null
+
+        fun parseMediaSection(section: Map<*, *>) {
+            for ((k, v) in section) {
+                val kLower = k?.toString()?.lowercase() ?: continue
+                when {
+                    kLower == "thumbnail" && v is Map<*, *> -> {
+                        for ((tk, tv) in v) {
+                            val tkLower = tk?.toString()?.lowercase() ?: continue
+                            when {
+                                (tkLower == "thumbnailsizes" || tkLower == "thumbnail_sizes") && tv is List<*> -> {
+                                    val sizes = tv.mapNotNull { item ->
+                                        when (item) {
+                                            is Number -> item.toInt()
+                                            is String -> item.trim().toIntOrNull()
+                                            else -> null
+                                        }
+                                    }.filter { it > 0 }.distinct().sorted()
+                                    if (sizes.isNotEmpty()) {
+                                        parsedThumbnailSizes = sizes
+                                    }
+                                }
+                                (tkLower == "iconsize" || tkLower == "icon_size") -> {
+                                    val iconSz = when (tv) {
+                                        is Number -> tv.toInt()
+                                        is String -> tv.trim().toIntOrNull()
+                                        else -> null
+                                    }
+                                    if (iconSz != null && iconSz > 0) {
+                                        parsedIconSize = iconSz
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    (kLower == "livephoto" || kLower == "live_photo") -> {
+                        when (v) {
+                            is Boolean -> parsedLivePhotoEnabled = v
+                            is Map<*, *> -> {
+                                (v["enabled"] as? Boolean)?.let { parsedLivePhotoEnabled = it }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         for (sourceMap in listOf(effectiveMap, configMap)) {
             for ((rawKey, rawValue) in sourceMap) {
                 val key = rawKey?.toString()?.lowercase() ?: continue
@@ -1056,6 +1156,9 @@ class PiGalleryApi(private val context: android.content.Context) {
                     }
                     section != null && (key == "sharing" || key == "share") -> {
                         parseSharingSection(section)
+                    }
+                    section != null && key == "media" -> {
+                        parseMediaSection(section)
                     }
                     section != null && (key == "users" || key == "user" || key == "search") -> {
                         for ((subKeyRaw, subVal) in section) {
@@ -1122,6 +1225,19 @@ class PiGalleryApi(private val context: android.content.Context) {
             prefs.sharingSupportedByServer = false
             prefs.sharingFeatureEnabled = false
         }
+        parsedThumbnailSizes?.let { prefs.serverThumbnailSizes = it }
+        parsedIconSize?.let { prefs.serverIconSize = it }
+        parsedLivePhotoEnabled?.let { prefs.serverLivePhotoEnabled = it }
+        SmartSearchExtensionHelper.inspectExtensionConfig(configMap)?.let { extInfo ->
+            prefs.smartSearchExtensionChecked = true
+            prefs.smartSearchExtensionInstalled = extInfo.installed
+            if (extInfo.extensionId.isNotBlank()) {
+                prefs.smartSearchExtensionId = extInfo.extensionId
+            }
+            if (extInfo.searchEndpoint.isNotBlank()) {
+                prefs.smartSearchEndpoint = extInfo.searchEndpoint
+            }
+        }
         return true
     }
 
@@ -1176,11 +1292,42 @@ class PiGalleryApi(private val context: android.content.Context) {
 
     /**
      * Fetches gallery directory contents (including subfolders and media files).
+     *
+     * When [knownLastModified] and/or [knownLastScanned] are supplied, appends PiGallery2's
+     * conditional delta query parameters (`klm` & `kls`). If the directory has not changed
+     * on the server, PiGallery2 responds with `{"result":{"notModified":true}}`, returning
+     * a lightweight [ApiDirectory] with `notModified = true` so callers can skip re-parsing
+     * and database writes.
      */
-    fun getGalleryContent(serverUrl: String, relativePath: String, cookies: String, apiPrefix: String): ApiDirectory {
+    fun getGalleryContent(
+        serverUrl: String,
+        relativePath: String,
+        cookies: String,
+        apiPrefix: String,
+        knownLastModified: Long? = null,
+        knownLastScanned: Long? = null
+    ): ApiDirectory {
         val sanitizedUrl = serverUrl.trimEnd('/')
         val encodedPath = encodeUrlPath(relativePath)
-        val endpoint = "$sanitizedUrl$apiPrefix/gallery/content/$encodedPath"
+        val baseEndpoint = "$sanitizedUrl$apiPrefix/gallery/content/$encodedPath"
+        val endpoint = if ((knownLastModified != null && knownLastModified > 0L) ||
+            (knownLastScanned != null && knownLastScanned > 0L)
+        ) {
+            val httpUrlBuilder = baseEndpoint.toHttpUrlOrNull()?.newBuilder()
+            if (httpUrlBuilder != null) {
+                if (knownLastModified != null && knownLastModified > 0L) {
+                    httpUrlBuilder.addQueryParameter("klm", knownLastModified.toString())
+                }
+                if (knownLastScanned != null && knownLastScanned > 0L) {
+                    httpUrlBuilder.addQueryParameter("kls", knownLastScanned.toString())
+                }
+                httpUrlBuilder.build().toString()
+            } else {
+                baseEndpoint
+            }
+        } else {
+            baseEndpoint
+        }
 
         val builder = Request.Builder()
             .url(endpoint)
@@ -1216,6 +1363,19 @@ class PiGalleryApi(private val context: android.content.Context) {
             }
 
             val result = responseMap?.get("result") as? Map<String, Any?>
+            if (result?.get("notModified") == true) {
+                return ApiDirectory(
+                    id = null,
+                    name = "",
+                    path = cleanServerPath(relativePath),
+                    directories = null,
+                    media = null,
+                    lastModified = knownLastModified,
+                    lastScanned = knownLastScanned,
+                    notModified = true
+                )
+            }
+
             val directoryMap = result?.get("directory") as? Map<String, Any?>
                 ?: throw IOException("Invalid response structure: 'directory' is missing")
 
@@ -1228,6 +1388,8 @@ class PiGalleryApi(private val context: android.content.Context) {
         val id = (map["id"] as? Number)?.toInt()
         val name = (map["name"] as? String) ?: (map["n"] as? String) ?: ""
         val path = (map["path"] as? String) ?: (map["p"] as? String) ?: ""
+        val lastModified = (map["lastModified"] as? Number ?: map["lm"] as? Number)?.toLong()
+        val lastScanned = (map["lastScanned"] as? Number ?: map["ls"] as? Number)?.toLong()
 
         val cleanParent = cleanServerPath(path)
         val cleanName = cleanServerPath(name)
@@ -1265,7 +1427,15 @@ class PiGalleryApi(private val context: android.content.Context) {
         } ?: emptyList()
 
         val pairedMedia = LivePhotoHelper.pairLivePhotos(media)
-        return ApiDirectory(id, name, directoryFullPath, directories, pairedMedia)
+        return ApiDirectory(
+            id = id,
+            name = name,
+            path = directoryFullPath,
+            directories = directories,
+            media = pairedMedia,
+            lastModified = lastModified,
+            lastScanned = lastScanned
+        )
     }
 
     /**
@@ -1317,6 +1487,390 @@ class PiGalleryApi(private val context: android.content.Context) {
 
             val nonNullResponseMap = responseMap ?: throw IOException("Empty or invalid response from server")
             return parseSearchResult(nonNullResponseMap)
+        }
+    }
+
+    /**
+     * Checks whether the PiGallery2 Smart Search extension (`pigallery2-smart-search-extension`)
+     * is installed and enabled on the server.
+     *
+     * Checks in order:
+     * 1. PiGallery2 4.0 `GET $apiPrefix/extension/ui-config` (role-filtered extension UI config).
+     * 2. PiGallery2 `/settings` extension list (when accessible).
+     * 3. Lightweight extension status probe (`GET $apiPrefix/extension/<extId>/status`).
+     *
+     * Fail-closed: if not detected on the server, marks Smart Search as unavailable (`false`).
+     */
+    fun detectSmartSearchExtension(
+        serverUrl: String,
+        cookies: String,
+        apiPrefix: String
+    ): SmartSearchExtensionInfo {
+        val sanitizedUrl = ensureHttpUrl(serverUrl).trimEnd('/')
+        if (sanitizedUrl.isEmpty()) {
+            return SmartSearchExtensionInfo(installed = false)
+        }
+
+        // 1. Check PiGallery2 4.0 role-filtered UI extensions config
+        try {
+            val uiConfigBuilder = Request.Builder()
+                .url("$sanitizedUrl$apiPrefix/extension/ui-config")
+                .get()
+            if (cookies.isNotEmpty()) {
+                uiConfigBuilder.addHeader("Cookie", cookies)
+            }
+            client.newCall(uiConfigBuilder.build()).execute().use { response ->
+                if (response.isSuccessful) {
+                    val bodyString = response.body?.string().orEmpty()
+                    if (bodyString.isNotBlank() && !isHtmlResponse(bodyString)) {
+                        val parsed = try {
+                            mapAdapter.fromJson(bodyString)
+                        } catch (_: Exception) {
+                            null
+                        }
+                        if (parsed != null && parsed["error"] == null) {
+                            val candidate = parsed["result"] ?: parsed
+                            val info = SmartSearchExtensionHelper.inspectExtensionConfig(candidate)
+                            if (info != null) {
+                                persistSmartSearchExtensionInfo(info)
+                                return info
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // Fall through to settings & direct status probe
+        }
+
+        // 2. Check /settings (in case extension has no UI config entry or admin exposes Extensions config)
+        try {
+            val settingsBuilder = Request.Builder()
+                .url("$sanitizedUrl$apiPrefix/settings")
+                .get()
+            if (cookies.isNotEmpty()) {
+                settingsBuilder.addHeader("Cookie", cookies)
+            }
+            client.newCall(settingsBuilder.build()).execute().use { response ->
+                if (response.isSuccessful) {
+                    val bodyString = response.body?.string().orEmpty()
+                    if (bodyString.isNotBlank() && !isHtmlResponse(bodyString)) {
+                        val parsed = try {
+                            mapAdapter.fromJson(bodyString)
+                        } catch (_: Exception) {
+                            null
+                        }
+                        if (parsed != null && parsed["error"] == null) {
+                            val candidate = parsed["result"] ?: parsed
+                            val info = SmartSearchExtensionHelper.inspectExtensionConfig(candidate)
+                            if (info != null) {
+                                persistSmartSearchExtensionInfo(info)
+                                return info
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // Fall through to status probes
+        }
+
+        // 3. Direct non-destructive status probe on known smart-search extension routes
+        val probeCandidates = SmartSearchExtensionHelper.buildStatusProbeCandidates(
+            baseUrl = sanitizedUrl,
+            apiPrefix = apiPrefix,
+            discoveredExtensionId = prefs.smartSearchExtensionId
+        )
+        for ((extId, url) in probeCandidates) {
+            val reqBuilder = Request.Builder().url(url).get()
+            if (cookies.isNotEmpty()) {
+                reqBuilder.addHeader("Cookie", cookies)
+            }
+            try {
+                client.newCall(reqBuilder.build()).execute().use { response ->
+                    if (response.code == 401) {
+                        throw UnauthorizedSessionException("Unauthorized. Session might have expired.")
+                    }
+                    if (response.isSuccessful) {
+                        val bodyString = response.body?.string().orEmpty()
+                        if (bodyString.isNotBlank() && !isHtmlResponse(bodyString)) {
+                            val parsed = try {
+                                mapAdapter.fromJson(bodyString)
+                            } catch (_: Exception) {
+                                null
+                            }
+                            if (parsed != null && parsed["error"] == null) {
+                                val resultObj = parsed["result"] as? Map<*, *>
+                                val enabled = (resultObj?.get("enabled") as? Boolean)
+                                    ?: (parsed["enabled"] as? Boolean)
+                                    ?: true
+                                val info = SmartSearchExtensionInfo(
+                                    installed = enabled,
+                                    extensionId = extId,
+                                    searchEndpoint = ""
+                                )
+                                persistSmartSearchExtensionInfo(info)
+                                return info
+                            }
+                        }
+                    }
+                }
+            } catch (auth: UnauthorizedSessionException) {
+                throw auth
+            } catch (_: Exception) {
+                // Try next probe candidate
+            }
+        }
+
+        val missingInfo = SmartSearchExtensionInfo(installed = false)
+        persistSmartSearchExtensionInfo(missingInfo)
+        return missingInfo
+    }
+
+    private fun persistSmartSearchExtensionInfo(info: SmartSearchExtensionInfo) {
+        prefs.smartSearchExtensionChecked = true
+        prefs.smartSearchExtensionInstalled = info.installed
+        if (info.installed) {
+            if (info.extensionId.isNotBlank()) {
+                prefs.smartSearchExtensionId = info.extensionId
+            }
+            if (info.searchEndpoint.isNotBlank()) {
+                prefs.smartSearchEndpoint = info.searchEndpoint
+            }
+        } else {
+            prefs.smartSearchExtensionId = ""
+            prefs.smartSearchEndpoint = ""
+        }
+    }
+
+    /**
+     * Executes a natural-language Smart Search query via the installed PiGallery2 Smart Search
+     * extension (`pigallery2-smart-search-extension`) and parses the media results into an [ApiDirectory].
+     */
+    fun smartSearch(
+        serverUrl: String,
+        query: String,
+        cookies: String,
+        apiPrefix: String
+    ): ApiDirectory {
+        val trimmedQuery = query.trim()
+        if (trimmedQuery.isEmpty()) {
+            return ApiDirectory(-1, "Smart Search", "", emptyList(), emptyList())
+        }
+        val sanitizedUrl = ensureHttpUrl(serverUrl).trimEnd('/')
+        if (sanitizedUrl.isEmpty()) {
+            throw IOException("No server configured.")
+        }
+
+        val csrfToken = prefs.csrfToken
+        val candidates = SmartSearchExtensionHelper.buildSearchCandidates(
+            baseUrl = sanitizedUrl,
+            apiPrefix = apiPrefix,
+            discoveredExtensionId = prefs.smartSearchExtensionId,
+            customEndpoint = prefs.smartSearchEndpoint,
+            query = trimmedQuery
+        )
+        val postBodyJson = mapAdapter.toJson(
+            mapOf(
+                "query" to trimmedQuery,
+                "q" to trimmedQuery,
+                "text" to trimmedQuery
+            )
+        )
+        val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+        var lastError: IOException? = null
+
+        for ((method, endpoint) in candidates) {
+            val reqBuilder = Request.Builder().url(endpoint)
+            if (cookies.isNotEmpty()) reqBuilder.addHeader("Cookie", cookies)
+            if (csrfToken.isNotEmpty()) reqBuilder.addHeader("CSRF-Token", csrfToken)
+            if (method == "POST") {
+                reqBuilder.post(postBodyJson.toRequestBody(jsonMediaType))
+            } else {
+                reqBuilder.get()
+            }
+
+            client.newCall(reqBuilder.build()).execute().use { response ->
+                val bodyString = response.body?.string().orEmpty()
+
+                if (response.code == 401) {
+                    throw UnauthorizedSessionException(
+                        extractErrorMessage(bodyString) ?: "Unauthorized. Session might have expired."
+                    )
+                }
+                if (response.code == 403) {
+                    throw IOException(
+                        extractErrorMessage(bodyString) ?: "Not authorized to use Smart Search."
+                    )
+                }
+                if (response.code == 404 || response.code == 405) {
+                    lastError = IOException("Smart Search endpoint $method $endpoint not found (${response.code})")
+                    return@use
+                }
+                if (response.code == 204) {
+                    return ApiDirectory(-1, "Smart Search", "", emptyList(), emptyList())
+                }
+                if (!response.isSuccessful) {
+                    throw IOException(extractErrorMessage(bodyString) ?: "Server returned error code: ${response.code}")
+                }
+                if (bodyString.isBlank()) {
+                    return ApiDirectory(-1, "Smart Search", "", emptyList(), emptyList())
+                }
+                if (isHtmlResponse(bodyString)) {
+                    lastError = IOException("Server returned HTML instead of JSON on $endpoint")
+                    return@use
+                }
+
+                val responseMap = try {
+                    mapAdapter.fromJson(bodyString)
+                } catch (e: Exception) {
+                    throw IOException("Failed to parse Smart Search response as JSON: ${e.message}")
+                } ?: throw IOException("Empty Smart Search response from server")
+
+                val errorObj = responseMap["error"]
+                if (errorObj != null) {
+                    throw IOException(extractErrorMessage(bodyString) ?: "Server returned error: $errorObj")
+                }
+
+                // Cache working endpoint base path so subsequent searches hit it on the first try
+                val endpointWithoutQuery = endpoint.substringBefore('?')
+                if (endpointWithoutQuery.startsWith(sanitizedUrl)) {
+                    val relativeEndpoint = endpointWithoutQuery.removePrefix(sanitizedUrl)
+                    if (relativeEndpoint.isNotBlank() && prefs.smartSearchEndpoint != relativeEndpoint) {
+                        prefs.smartSearchEndpoint = relativeEndpoint
+                    }
+                }
+
+                return parseSmartSearchResponse(responseMap)
+            }
+        }
+
+        throw lastError ?: IOException(context.getString(com.example.R.string.smart_search_unavailable_error))
+    }
+
+    internal fun parseSmartSearchResponse(responseMap: Map<String, Any?>): ApiDirectory {
+        val result = responseMap["result"]
+
+        // 1. Standard PiGallery2 ContentWrapper searchResult shape
+        if (result is Map<*, *>) {
+            if (result["searchResult"] is Map<*, *>) {
+                return parseSearchResult(responseMap)
+            }
+            val dirMap = result["directory"] as? Map<String, Any?>
+            if (dirMap != null) {
+                val cwMap = result["map"] as? Map<String, Any?>
+                return parseDirectory(dirMap, cwMap)
+            }
+            val cwMap = result["map"] as? Map<String, Any?>
+            val rawList = (result["media"] as? List<*>)
+                ?: (result["results"] as? List<*>)
+                ?: (result["items"] as? List<*>)
+                ?: (result["photos"] as? List<*>)
+            if (rawList != null) {
+                val parsedMedia = parseSmartSearchMediaList(rawList, cwMap)
+                return ApiDirectory(-1, "Smart Search", "", emptyList(), LivePhotoHelper.pairLivePhotos(parsedMedia))
+            }
+        }
+
+        // 2. Direct array in `result` (e.g., `RESTApi.mediaJsonResponse` returning MediaDTO[])
+        if (result is List<*>) {
+            val parsedMedia = parseSmartSearchMediaList(result, cwMap = null)
+            return ApiDirectory(-1, "Smart Search", "", emptyList(), LivePhotoHelper.pairLivePhotos(parsedMedia))
+        }
+
+        // 3. Top-level media/results list fallback
+        val topList = (responseMap["media"] as? List<*>)
+            ?: (responseMap["results"] as? List<*>)
+            ?: (responseMap["items"] as? List<*>)
+        if (topList != null) {
+            val parsedMedia = parseSmartSearchMediaList(topList, cwMap = null)
+            return ApiDirectory(-1, "Smart Search", "", emptyList(), LivePhotoHelper.pairLivePhotos(parsedMedia))
+        }
+
+        return ApiDirectory(-1, "Smart Search", "", emptyList(), emptyList())
+    }
+
+    private fun parseSmartSearchMediaList(
+        rawList: List<*>,
+        cwMap: Map<String, Any?>?
+    ): List<ApiMedia> {
+        val mapDirectories = cwMap?.get("directories") as? List<*>
+        return rawList.mapNotNull { entry ->
+            val rawMap = entry as? Map<*, *> ?: return@mapNotNull null
+            val mediaMap = (rawMap["media"] as? Map<*, *>)
+                ?: (rawMap["photo"] as? Map<*, *>)
+                ?: (rawMap["item"] as? Map<*, *>)
+                ?: rawMap
+
+            val directPath = (mediaMap["relativePath"] as? String)
+                ?: (mediaMap["filePath"] as? String)
+                ?: (rawMap["relativePath"] as? String)
+                ?: (rawMap["path"] as? String)?.takeIf { it.contains('.') && mediaMap["name"] == null && mediaMap["n"] == null }
+
+            val medName = (mediaMap["name"] as? String)
+                ?: (mediaMap["n"] as? String)
+                ?: directPath?.let { cleanServerPath(it).substringAfterLast('/') }
+                ?: return@mapNotNull null
+            if (medName.isBlank()) return@mapNotNull null
+
+            val dirStr = (mediaMap["directory"] as? String)
+                ?: (mediaMap["dir"] as? String)
+                ?: (mediaMap["parentPath"] as? String)
+                ?: (mediaMap["path"] as? String)?.takeIf { it != directPath }
+                ?: (mediaMap["p"] as? String)
+
+            val dirObj = (mediaMap["directory"] as? Map<*, *>) ?: (mediaMap["dir"] as? Map<*, *>)
+            val dirNameFromObj = cleanServerPath((dirObj?.get("name") as? String) ?: (dirObj?.get("n") as? String))
+            val dirPathFromObj = cleanServerPath((dirObj?.get("path") as? String) ?: (dirObj?.get("p") as? String))
+            val pathFromObj = when {
+                dirPathFromObj.isEmpty() -> dirNameFromObj
+                dirNameFromObj.isEmpty() -> dirPathFromObj
+                else -> "$dirPathFromObj/$dirNameFromObj"
+            }
+
+            val dIndex = (mediaMap["d"] as? Number)?.toInt()
+            val parentFromDirectPath = directPath?.let {
+                val cleaned = cleanServerPath(it)
+                if (cleaned.contains('/')) cleaned.substringBeforeLast('/') else ""
+            }
+
+            val parentPath = when {
+                !dirStr.isNullOrBlank() -> cleanServerPath(dirStr)
+                pathFromObj.isNotBlank() -> pathFromObj
+                dIndex != null && mapDirectories != null && dIndex in mapDirectories.indices -> {
+                    when (val dirEntry = mapDirectories[dIndex]) {
+                        is String -> cleanServerPath(dirEntry)
+                        is Map<*, *> -> {
+                            val dn = cleanServerPath((dirEntry["name"] as? String) ?: (dirEntry["n"] as? String))
+                            val dp = cleanServerPath((dirEntry["path"] as? String) ?: (dirEntry["p"] as? String))
+                            when {
+                                dp.isEmpty() -> dn
+                                dn.isEmpty() -> dp
+                                else -> "$dp/$dn"
+                            }
+                        }
+                        else -> ""
+                    }
+                }
+                parentFromDirectPath != null -> parentFromDirectPath
+                else -> ""
+            }
+
+            val medId = (mediaMap["id"] as? Number)?.toInt() ?: ("$parentPath/$medName").hashCode()
+            val medFileSize = (mediaMap["fileSize"] as? Number ?: mediaMap["file_size"] as? Number ?: mediaMap["s"] as? Number ?: mediaMap["fs"] as? Number)?.toLong()
+            val metaMap = (mediaMap["metadata"] as? Map<*, *>) ?: (mediaMap["m"] as? Map<*, *>)
+            val fallbackGps = extractGpsFromRaw(mediaMap["positionData"] ?: mediaMap["gps"] ?: mediaMap["GPSData"])
+            val metadata = if (metaMap != null) {
+                val parsed = parseMetadata(metaMap, cwMap)
+                val withSize = if (parsed.fileSize == null && medFileSize != null) parsed.copy(fileSize = medFileSize) else parsed
+                if (withSize.gps == null && fallbackGps != null) withSize.copy(gps = fallbackGps) else withSize
+            } else if (medFileSize != null || fallbackGps != null) {
+                ApiMediaMetadata(fileSize = medFileSize, gps = fallbackGps)
+            } else {
+                null
+            }
+
+            ApiMedia(medId, medName, metadata, parentPath)
         }
     }
 
@@ -1432,7 +1986,18 @@ class PiGalleryApi(private val context: android.content.Context) {
             else -> cleanSubName
         }
 
-        return ApiSubFolder(subId, subName, subFullPath, mediaCount, parseSubFolderCache(cache))
+        val subLastModified = (dirMap["lastModified"] as? Number ?: dirMap["lm"] as? Number)?.toLong()
+        val subLastScanned = (dirMap["lastScanned"] as? Number ?: dirMap["ls"] as? Number)?.toLong()
+
+        return ApiSubFolder(
+            id = subId,
+            name = subName,
+            path = subFullPath,
+            mediaCount = mediaCount,
+            cache = parseSubFolderCache(cache),
+            lastModified = subLastModified,
+            lastScanned = subLastScanned
+        )
     }
 
     private fun parseSubFolderCache(cacheMap: Map<*, *>?): ApiSubFolderCache? {

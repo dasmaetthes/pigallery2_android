@@ -624,4 +624,157 @@ class PiGalleryCompatibilityTest {
         assertEquals(52.52, media[2].metadata!!.gps!!.latitude, 0.0001)
         assertEquals(13.405, media[2].metadata!!.gps!!.longitude, 0.0001)
     }
+
+    @Test
+    fun `getGalleryContent sends klm and kls delta params and handles notModified true fast path`() {
+        val seenQueries = mutableListOf<Pair<String?, String?>>()
+        var callCount = 0
+
+        api.client = api.client.newBuilder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                callCount++
+                seenQueries.add(req.url.queryParameter("klm") to req.url.queryParameter("kls"))
+                val body = if (callCount == 1) {
+                    """
+                    {
+                      "error": null,
+                      "result": {
+                        "directory": {
+                          "id": 10,
+                          "name": "Trips",
+                          "path": "./",
+                          "lastModified": 1735689600000,
+                          "lastScanned": 1735693200000,
+                          "directories": [
+                            { "id": 11, "name": "Alps", "path": "./Trips", "mediaCount": 5, "lastModified": 1735689100000 }
+                          ],
+                          "media": [
+                            {
+                              "id": 101,
+                              "name": "IMG_4000.HEIC",
+                              "metadata": {
+                                "livePhoto": { "video": "IMG_4000.MOV" }
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                    """.trimIndent()
+                } else {
+                    """{"error":null,"result":{"directory":null,"searchResult":null,"notModified":true}}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        // First call without delta params fetches full directory + timestamps + 4.0 nested LivePhoto metadata
+        val initial = api.getGalleryContent("https://example.org", "Trips", "c=1", "/pgapi")
+        assertFalse(initial.notModified)
+        assertEquals(1735689600000L, initial.lastModified)
+        assertEquals(1735693200000L, initial.lastScanned)
+        assertEquals(1735689100000L, initial.directories?.firstOrNull()?.lastModified)
+        val livePhoto = initial.media?.firstOrNull()
+        assertNotNull(livePhoto)
+        assertTrue(livePhoto!!.isLivePhoto)
+        assertEquals("IMG_4000.MOV", livePhoto.metadata?.liveVideoPath)
+
+        // Second call with knownLastModified & knownLastScanned receives notModified=true fast-path
+        val delta = api.getGalleryContent(
+            serverUrl = "https://example.org",
+            relativePath = "Trips",
+            cookies = "c=1",
+            apiPrefix = "/pgapi",
+            knownLastModified = initial.lastModified,
+            knownLastScanned = initial.lastScanned
+        )
+        assertTrue(delta.notModified)
+        assertEquals("Trips", delta.path)
+        assertEquals(1735689600000L, delta.lastModified)
+        assertEquals(1735693200000L, delta.lastScanned)
+
+        assertEquals(
+            listOf(null to null, "1735689600000" to "1735693200000"),
+            seenQueries
+        )
+    }
+
+    @Test
+    fun `applyClientConfigMap parses PiGallery2 4_0 Media Thumbnail sizes and LivePhoto enabled`() {
+        val config = mapOf(
+            "Client" to mapOf(
+                "Media" to mapOf(
+                    "Thumbnail" to mapOf(
+                        "thumbnailSizes" to listOf(480.0, 240.0, 1080.0),
+                        "iconSize" to 45.0
+                    ),
+                    "LivePhoto" to mapOf(
+                        "enabled" to true
+                    )
+                ),
+                "Album" to mapOf("enabled" to true)
+            )
+        )
+
+        assertTrue(api.applyClientConfigMap(config))
+        assertEquals(listOf(240, 480, 1080), prefs.serverThumbnailSizes)
+        assertEquals(45, prefs.serverIconSize)
+        assertTrue(prefs.serverLivePhotoEnabled)
+    }
+
+    @Test
+    fun `ThumbnailSizeResolver snaps numeric suffixes to server pre-generated sizes and preserves non-numeric and legacy behavior`() {
+        val defaultServerSizes = listOf(240, 480)
+        // Default client "320" snaps up to pre-generated 480; "720" clamps to largest pre-generated 480
+        assertEquals("480", com.example.data.ThumbnailSizeResolver.resolveBestSuffix("320", defaultServerSizes))
+        assertEquals("480", com.example.data.ThumbnailSizeResolver.resolveBestSuffix("720", defaultServerSizes))
+        assertEquals("240", com.example.data.ThumbnailSizeResolver.resolveBestSuffix("240", defaultServerSizes))
+        assertEquals("240", com.example.data.ThumbnailSizeResolver.resolveBestSuffix("200", defaultServerSizes))
+
+        // Higher-tier server config snaps 720 -> 1080
+        assertEquals("1080", com.example.data.ThumbnailSizeResolver.resolveBestSuffix("720", listOf(240, 480, 1080)))
+
+        // Non-numeric special endpoints remain untouched
+        assertEquals("bestFit", com.example.data.ThumbnailSizeResolver.resolveBestSuffix("bestFit", defaultServerSizes))
+        assertEquals("icon", com.example.data.ThumbnailSizeResolver.resolveBestSuffix("icon", defaultServerSizes))
+        assertEquals("", com.example.data.ThumbnailSizeResolver.resolveBestSuffix("", defaultServerSizes))
+
+        // Backward compatible when server sizes aren't known
+        assertEquals("320", com.example.data.ThumbnailSizeResolver.resolveBestSuffix("320", emptyList()))
+        assertEquals("720", com.example.data.ThumbnailSizeResolver.resolveBestSuffix("720", emptyList()))
+    }
+
+    @Test
+    fun `GalleryViewModel uses server-snapped thumbnail suffixes and Express 5 clean URL paths`() {
+        prefs.serverUrl = "https://gallery.example.org"
+        prefs.apiPrefix = "/pgapi"
+        prefs.thumbnailPathSuffix = "320"
+        prefs.preloadPathSuffix = "720"
+        prefs.serverThumbnailSizes = listOf(240, 480)
+
+        val vm = com.example.ui.GalleryViewModel(context.applicationContext as android.app.Application)
+        val media = com.example.data.ApiMedia(
+            id = 7,
+            name = "Beach Day.jpg",
+            metadata = null,
+            parentPath = "/Trips//2026/"
+        )
+
+        assertEquals(
+            "https://gallery.example.org/pgapi/gallery/content/Trips/2026/Beach%20Day.jpg/480",
+            vm.getThumbnailUrl(media)
+        )
+        assertEquals(
+            "https://gallery.example.org/pgapi/gallery/content/Trips/2026/Beach%20Day.jpg/480",
+            vm.getPreloadMediaUrl(media)
+        )
+    }
 }
+
