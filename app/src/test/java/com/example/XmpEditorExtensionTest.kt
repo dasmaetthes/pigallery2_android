@@ -10,6 +10,7 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
@@ -495,14 +496,15 @@ class XmpEditorExtensionTest {
 
         composeRule.waitUntil(timeoutMillis = 5_000) {
             runCatching {
-                composeRule.onNodeWithTag("face_review_restore_menu_button").assertIsDisplayed()
+                composeRule.onNodeWithTag("more_options_button").assertIsDisplayed()
                 true
             }.getOrDefault(false)
         }
 
-        // Open restore menu and choose "Restore all dismissed"
-        composeRule.onNodeWithTag("face_review_restore_menu_button").performClick()
+        // Open 3-dot menu and choose "Restore all dismissed"
+        composeRule.onNodeWithTag("more_options_button").performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("face_review_refresh_button").assertIsDisplayed()
         composeRule.onNodeWithTag("face_review_restore_all_item").performClick()
         composeRule.waitForIdle()
 
@@ -516,8 +518,8 @@ class XmpEditorExtensionTest {
         composeRule.onNodeWithTag("face_review_restore_confirm_dialog").assertDoesNotExist()
         assertTrue(restoreRequests.isEmpty())
 
-        // Re-open restore menu, choose "Restore all dismissed", and confirm
-        composeRule.onNodeWithTag("face_review_restore_menu_button").performClick()
+        // Re-open 3-dot menu, choose "Restore all dismissed", and confirm
+        composeRule.onNodeWithTag("more_options_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("face_review_restore_all_item").performClick()
         composeRule.waitForIdle()
@@ -753,8 +755,8 @@ class XmpEditorExtensionTest {
         composeRule.onNodeWithTag("face_review_restart_worker_button").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000) { resetWorkerCalls == 1 }
 
-        // Maintenance menu is shown even with 0 dismissed faces because trackedPhotoCount > 0
-        composeRule.onNodeWithTag("face_review_restore_menu_button").performClick()
+        // Maintenance actions live inside the 3-dot overflow menu even when dismissedFaces == 0
+        composeRule.onNodeWithTag("more_options_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("face_review_cleanup_db_item").performClick()
         composeRule.waitForIdle()
@@ -763,13 +765,20 @@ class XmpEditorExtensionTest {
         composeRule.onNodeWithTag("face_review_restore_confirm_button").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000) { cleanupCalls == 1 }
 
-        // Person filter narrows the 3 known people
-        composeRule.onNodeWithTag("face_review_person_search_input").performTextInput("bob")
+        // Person filter lives behind the TopAppBar magnifying glass icon, matching Albums & Persons tabs
+        composeRule.onNodeWithTag("topbar_search_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("topbar_search_field").assertIsDisplayed().performTextInput("bob")
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("face_review_person_card_Bob").assertIsDisplayed()
         composeRule.onNodeWithTag("face_review_person_card_Alice").assertDoesNotExist()
-        composeRule.onNodeWithTag("face_review_person_search_clear_button").performClick()
+        // First click clears query; second closes search bar cleanly
+        composeRule.onNodeWithTag("topbar_search_close_button").performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("face_review_person_card_Alice").assertIsDisplayed()
+        composeRule.onNodeWithTag("topbar_search_close_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("topbar_search_button").assertIsDisplayed()
 
         // Load more unknown faces bumps limit from 500 to 1000
         composeRule.onNodeWithTag("face_review_overview_grid")
@@ -806,13 +815,28 @@ class XmpEditorExtensionTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("menu_face_review").assertDoesNotExist()
 
-        // When pending faces exist, the Face Review tab appears right next to Persons
+        // When pending faces exist, the Face Review tab appears right next to Persons without a counter badge
         vm.updateFaceReviewPendingCount(4)
         composeRule.waitForIdle()
+        composeRule.onNodeWithText("4").assertDoesNotExist()
         composeRule.onNodeWithTag("nav_tab_face_review").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         assertEquals(com.example.ui.ActiveTab.FACE_REVIEW, vm.activeTab.value)
         composeRule.onNodeWithTag("face_review_tab_content").assertIsDisplayed()
+
+        // Face Check tab has 3-dot overflow menu with Refresh, Settings, and About
+        composeRule.onNodeWithTag("more_options_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("face_review_refresh_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("menu_about").assertIsDisplayed()
+        composeRule.onNodeWithTag("menu_settings").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(com.example.ui.ActiveTab.SETTINGS, vm.activeTab.value)
+
+        // Switch back to Face Review before dropping pending count to 0
+        vm.setActiveTab(com.example.ui.ActiveTab.FACE_REVIEW)
+        composeRule.waitForIdle()
+        assertEquals(com.example.ui.ActiveTab.FACE_REVIEW, vm.activeTab.value)
 
         // Dropping pending count back to 0 hides the tab and returns to Persons
         vm.updateFaceReviewPendingCount(0)
@@ -1083,6 +1107,13 @@ class XmpEditorExtensionTest {
         assertEquals(toggleBounds.center.y, addBounds.center.y, 4f)
         assertEquals(toggleBounds.center.y, rescanBounds.center.y, 4f)
 
+        // Close button is placed on the left side of the TopAppBar (to the left of the title)
+        val closeBounds = composeRule.onNodeWithTag("xmp_editor_close_button")
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val titleBounds = composeRule.onNodeWithText(context.getString(R.string.edit_metadata))
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue("Close button should be on the left of the title", closeBounds.right <= titleBounds.left + 8f)
+
         // Face person pills & bottom Save button remain reachable without getting clipped
         composeRule.onNodeWithTag("xmp_face_pill_region_0").assertIsDisplayed()
         composeRule.onNodeWithTag("xmp_face_pill_region_1").assertIsDisplayed()
@@ -1122,6 +1153,13 @@ class XmpEditorExtensionTest {
             }
         }
         composeRule.waitForIdle()
+
+        // Close button is placed on the left side of the TopAppBar (to the left of the title)
+        val batchCloseBounds = composeRule.onNodeWithTag("batch_xmp_close_button")
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val batchTitleBounds = composeRule.onNodeWithText(context.getString(R.string.batch_edit_metadata))
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue("Batch close button should be on the left of the title", batchCloseBounds.right <= batchTitleBounds.left + 8f)
 
         // Common tag (on 2/2 images) renders as solid common tag; partial tags (1/2) render as partial
         composeRule.onNodeWithTag("batch_tag_common_Vacation").assertIsDisplayed()

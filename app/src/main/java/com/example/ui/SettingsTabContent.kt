@@ -1754,9 +1754,9 @@ fun AboutScreen(viewModel: GalleryViewModel, onBack: () -> Unit) {
     val version = remember {
         try {
             val packageInfo = context.packageManager.getPackageInfo(context.packageName, 0)
-            packageInfo.versionName ?: "3.0"
+            packageInfo.versionName ?: "27.01"
         } catch (_: Exception) {
-            "3.0"
+            "27.01"
         }
     }
 

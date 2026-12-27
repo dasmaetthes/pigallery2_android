@@ -19,8 +19,8 @@ android {
     applicationId = "com.aistudio.pigallery.dasmaetthes"
     minSdk = 24
     targetSdk = 36
-    versionCode = 9
-    versionName = "3.0"
+    versionCode = 10
+    versionName = "27.01"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

@@ -373,6 +373,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private val _shareLinkToastEvents = MutableSharedFlow<ShareLinkToastEvent>(extraBufferCapacity = 4)
     val shareLinkToastEvents: SharedFlow<ShareLinkToastEvent> = _shareLinkToastEvents.asSharedFlow()
 
+    private val _smartSearchNoticeEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val smartSearchNoticeEvents: SharedFlow<String> = _smartSearchNoticeEvents.asSharedFlow()
+
     private fun buildSharingConfigState(): SharingConfigState {
         return SharingConfigState(
             isConfigLoaded = prefs.sharingConfigLoaded,
@@ -406,7 +409,6 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         _canCreateShareLink.value = canShare
         _sharingPasswordProtected.value = currentSharingConfig.passwordProtected
 
-        val prevSmartEnabled = isSmartSearchEnabled.value
         val smartInstalled = prefs.smartSearchExtensionInstalled
         val smartChecked = prefs.smartSearchExtensionChecked
         val smartCanUse = prefs.smartSearchCanUse
@@ -418,8 +420,6 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         isSmartSearchEnabled.value = smartEnabled
         if (!smartEnabled) {
             isSmartSearchModeActive.value = false
-        } else if (!prevSmartEnabled && !isSearchActive.value) {
-            isSmartSearchModeActive.value = true
         }
 
         isXmpEditorExtensionInstalled.value = prefs.xmpEditorExtensionInstalled
@@ -469,7 +469,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     val smartSearchMinRole = MutableStateFlow(prefs.smartSearchMinRole)
     val isSmartSearchChecking = MutableStateFlow(false)
     val isSmartSearchEnabled = MutableStateFlow(prefs.isSmartSearchEffectivelyEnabled)
-    val isSmartSearchModeActive = MutableStateFlow(prefs.isSmartSearchEffectivelyEnabled)
+    // Normal search is always the default mode; users opt in via the search bar toggle
+    val isSmartSearchModeActive = MutableStateFlow(false)
     val isXmpEditorExtensionInstalled = MutableStateFlow(prefs.xmpEditorExtensionInstalled)
     val isXmpEditorExtensionChecked = MutableStateFlow(prefs.xmpEditorExtensionChecked)
     val isXmpEditorCanEdit = MutableStateFlow(prefs.xmpEditorCanEdit)
@@ -602,7 +603,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     val showSearchSuggestions = MutableStateFlow(false)
 
     fun shouldUseSmartSearchFor(query: String = searchQuery.value): Boolean {
-        return isSmartSearchEnabled.value &&
+        return _activeTab.value == ActiveTab.GALLERY &&
+            isSmartSearchEnabled.value &&
             isSmartSearchModeActive.value &&
             query.isNotBlank() &&
             !com.example.data.SmartSearchExtensionHelper.isStructuredPiGalleryQuery(query)
@@ -617,18 +619,31 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
         prefs.smartSearchUserPref = if (enabled) 1 else 0
         isSmartSearchEnabled.value = enabled
-        isSmartSearchModeActive.value = enabled
-        if (isSearchActive.value && searchQuery.value.isNotBlank() && !showSearchSuggestions.value) {
-            loadCurrentDirectory()
+        if (!enabled) {
+            isSmartSearchModeActive.value = false
+            if (isSearchActive.value && searchQuery.value.isNotBlank() && !showSearchSuggestions.value) {
+                loadCurrentDirectory()
+            }
         }
     }
 
     fun setSmartSearchModeActive(active: Boolean) {
-        val resolved = active && isSmartSearchEnabled.value
+        val resolved = active &&
+            isSmartSearchEnabled.value &&
+            _activeTab.value == ActiveTab.GALLERY
         if (isSmartSearchModeActive.value == resolved) return
         isSmartSearchModeActive.value = resolved
-        if (isSearchActive.value && searchQuery.value.isNotBlank() && !showSearchSuggestions.value) {
-            loadCurrentDirectory()
+        if (isSearchActive.value) {
+            val q = searchQuery.value
+            if (showSearchSuggestions.value) {
+                if (resolved && !com.example.data.SmartSearchExtensionHelper.isStructuredPiGalleryQuery(q)) {
+                    searchSuggestions.value = emptyList()
+                } else {
+                    fetchSearchSuggestions(q)
+                }
+            } else if (q.isNotBlank()) {
+                loadCurrentDirectory()
+            }
         }
     }
 
@@ -1092,27 +1107,25 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         isSearchActive.value = next
         showSearchSuggestions.value = next
         if (next) {
-            if (!isSmartSearchEnabled.value) {
+            if (!isSmartSearchEnabled.value || searchQuery.value.isEmpty()) {
                 isSmartSearchModeActive.value = false
-            } else if (searchQuery.value.isEmpty()) {
-                isSmartSearchModeActive.value = true
             }
         } else {
+            isSmartSearchModeActive.value = false
             setSearchQuery("")
             searchSuggestions.value = emptyList()
         }
     }
 
     fun openGlobalSearch() {
-        if (_activeTab.value != ActiveTab.GALLERY) {
+        val switchingFromOtherTab = _activeTab.value != ActiveTab.GALLERY
+        if (switchingFromOtherTab) {
             setActiveTab(ActiveTab.GALLERY)
         }
-        if (!isSearchActive.value) {
+        if (!isSearchActive.value || switchingFromOtherTab) {
             isSearchActive.value = true
-            if (!isSmartSearchEnabled.value) {
+            if (!isSmartSearchEnabled.value || searchQuery.value.isEmpty() || switchingFromOtherTab) {
                 isSmartSearchModeActive.value = false
-            } else if (searchQuery.value.isEmpty()) {
-                isSmartSearchModeActive.value = true
             }
         }
         showSearchSuggestions.value = true
@@ -1750,8 +1763,11 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         // Clear multi-select mode when switching tabs to avoid stray states
         exitSelectMode()
 
-        // Collapse inline TopAppBar search inputs when leaving Albums or Persons
+        // Collapse inline TopAppBar search inputs and clear Smart Search mode when leaving Gallery
         if (previousTab != tab) {
+            if (tab != ActiveTab.GALLERY) {
+                isSmartSearchModeActive.value = false
+            }
             if (previousTab == ActiveTab.ALBUMS) {
                 _isAlbumsSearchActive.value = false
             }
@@ -3771,13 +3787,72 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     val rawQuery = searchQuery.value
                     val useSmartSearch = shouldUseSmartSearchFor(rawQuery)
                     if (useSmartSearch) {
-                        val searchResult = executeAuthenticated { activeCookies, activePrefix ->
-                            api.smartSearch(server, rawQuery, activeCookies, activePrefix)
-                        }
-                        if (buildGalleryContextKey() == requestContextKey) {
-                            val filteredMedia = searchResult.media.orEmpty().filter { !isMediaProtected(it) }
-                            // Preserve relevance ordering returned by Smart Search extension
-                            emitGallerySuccessIfChanged(searchResult.copy(media = filteredMedia), requestContextKey)
+                        try {
+                            val searchResult = executeAuthenticated { activeCookies, activePrefix ->
+                                api.smartSearch(server, rawQuery, activeCookies, activePrefix)
+                            }
+                            if (buildGalleryContextKey() == requestContextKey) {
+                                val filteredMedia = searchResult.media.orEmpty().filter { !isMediaProtected(it) }
+                                // Preserve relevance ordering returned by Smart Search extension
+                                emitGallerySuccessIfChanged(searchResult.copy(media = filteredMedia), requestContextKey)
+                            }
+                        } catch (notFound: com.example.data.SmartSearchEndpointNotFoundException) {
+                            val prevEndpoint = prefs.smartSearchEndpoint
+                            val prevDiscovered = prefs.smartSearchDiscoveredEndpoints
+                            val prevPrefix = prefs.smartSearchQueryPrefix
+                            val refreshed = try {
+                                executeAuthenticated { activeCookies, activePrefix ->
+                                    api.detectSmartSearchExtension(server, activeCookies, activePrefix)
+                                }
+                            } catch (auth: com.example.data.UnauthorizedSessionException) {
+                                throw auth
+                            } catch (_: Exception) {
+                                null
+                            }
+                            syncPermissionStateFlows()
+                            val foundNewHint = refreshed != null && refreshed.installed && refreshed.canUse && (
+                                (refreshed.searchEndpoint.isNotBlank() && refreshed.searchEndpoint != prevEndpoint) ||
+                                    refreshed.discoveredEndpoints != prevDiscovered ||
+                                    (refreshed.queryPrefix.isNotBlank() && refreshed.queryPrefix != prevPrefix)
+                                )
+                            val retriedResult = if (foundNewHint) {
+                                try {
+                                    executeAuthenticated { activeCookies, activePrefix ->
+                                        api.smartSearch(server, rawQuery, activeCookies, activePrefix)
+                                    }
+                                } catch (auth: com.example.data.UnauthorizedSessionException) {
+                                    throw auth
+                                } catch (_: com.example.data.SmartSearchEndpointNotFoundException) {
+                                    null
+                                }
+                            } else {
+                                null
+                            }
+                            if (retriedResult != null) {
+                                if (buildGalleryContextKey() == requestContextKey) {
+                                    val filteredMedia = retriedResult.media.orEmpty().filter { !isMediaProtected(it) }
+                                    emitGallerySuccessIfChanged(retriedResult.copy(media = filteredMedia), requestContextKey)
+                                }
+                            } else {
+                                val fallbackQuery = parseSearchStringToQuery(rawQuery)
+                                val fallbackJson = api.serializeQuery(fallbackQuery)
+                                val standardResult = executeAuthenticated { activeCookies, activePrefix ->
+                                    api.search(server, fallbackJson, activeCookies, activePrefix)
+                                }
+                                val fallbackMedia = standardResult.media.orEmpty().filter { !isMediaProtected(it) }
+                                val fallbackDirs = standardResult.directories.orEmpty()
+                                if (fallbackMedia.isNotEmpty() || fallbackDirs.isNotEmpty()) {
+                                    if (buildGalleryContextKey() == requestContextKey) {
+                                        emitGallerySuccessIfChanged(
+                                            sortDirectory(standardResult.copy(media = fallbackMedia)),
+                                            requestContextKey
+                                        )
+                                        _smartSearchNoticeEvents.tryEmit(str(R.string.smart_search_fallback_notice))
+                                    }
+                                } else {
+                                    throw notFound
+                                }
+                            }
                         }
                     } else {
                         val query = parseSearchStringToQuery(rawQuery)
@@ -5547,7 +5622,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         return@launch
                     }
                     val bodyString = response.body?.string() ?: ""
-                    val currentVersion = com.example.BuildConfig.VERSION_NAME.ifBlank { "3.0" }
+                    val currentVersion = com.example.BuildConfig.VERSION_NAME.ifBlank { "27.01" }
 
                     prefs.lastUpdateCheck = now
                     _updateState.value = evaluateReleaseJson(bodyString, currentVersion)

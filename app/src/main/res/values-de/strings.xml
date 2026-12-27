@@ -584,8 +584,12 @@
     <string name="smart_search_recheck_cd">Verfügbarkeit der Smart-Search-Erweiterung erneut prüfen</string>
     <string name="smart_search_mode_chip">Smart Search</string>
     <string name="standard_search_mode_chip">Standard</string>
+    <string name="smart_search_toggle_enable">Zu Smart Search wechseln</string>
+    <string name="smart_search_toggle_disable">Zur normalen Suche wechseln</string>
     <string name="smart_search_placeholder">Beschreibe, wonach du suchst…</string>
     <string name="smart_search_unavailable_error">Die Smart-Search-Erweiterung ist auf dem Server nicht installiert oder nicht aktiviert.</string>
+    <string name="smart_search_endpoint_unavailable">Der Smart-Search-Endpunkt ist auf diesem Server nicht erreichbar. Nutze die normale Suche oder prüfe die Erweiterungs-Logs.</string>
+    <string name="smart_search_fallback_notice">Smart-Search-Endpunkt nicht verfügbar — zeige normale Suchergebnisse</string>
 
     <!-- XMP-Metadaten-Editor-Erweiterung -->
     <string name="xmp_editor_title">XMP-Metadaten-Editor</string>

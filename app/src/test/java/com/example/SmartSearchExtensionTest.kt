@@ -213,7 +213,7 @@ class SmartSearchExtensionTest {
     }
 
     @Test
-    fun `GalleryViewModel blocks enabling Smart Search when extension is missing and allows toggling when installed`() {
+    fun `GalleryViewModel blocks enabling Smart Search when extension is missing and defaults to normal mode when installed`() {
         prefs.serverUrl = "https://gallery.example.org"
         prefs.smartSearchExtensionChecked = true
         prefs.smartSearchExtensionInstalled = false
@@ -228,11 +228,17 @@ class SmartSearchExtensionTest {
         assertFalse(vmMissing.isSmartSearchModeActive.value)
         assertFalse(vmMissing.shouldUseSmartSearchFor("sunset at the beach"))
 
-        // When extension is installed, Smart Search is enabled automatically and can be toggled
+        // When extension is installed, Smart Search capability is enabled automatically,
+        // while Normal Search stays the default mode until toggled in the search bar
         prefs.smartSearchExtensionInstalled = true
         prefs.smartSearchUserPref = -1
         val vmInstalled = GalleryViewModel(context.applicationContext as Application)
         assertTrue(vmInstalled.isSmartSearchEnabled.value)
+        assertFalse(vmInstalled.isSmartSearchModeActive.value)
+        assertFalse(vmInstalled.shouldUseSmartSearchFor("sunset at the beach"))
+
+        // Toggling Smart Search mode active routes natural-language queries to Smart Search
+        vmInstalled.setSmartSearchModeActive(true)
         assertTrue(vmInstalled.isSmartSearchModeActive.value)
         assertTrue(vmInstalled.shouldUseSmartSearchFor("sunset at the beach"))
         assertFalse(
@@ -246,7 +252,7 @@ class SmartSearchExtensionTest {
 
         vmInstalled.setSmartSearchEnabled(true)
         assertTrue(vmInstalled.isSmartSearchEnabled.value)
-        assertTrue(vmInstalled.isSmartSearchModeActive.value)
+        assertFalse(vmInstalled.isSmartSearchModeActive.value)
     }
 
     @Test
@@ -302,47 +308,37 @@ class SmartSearchExtensionTest {
     }
 
     @Test
-    fun `SearchSuggestionsOverlay hides mode chips when Smart Search disabled and displays them when enabled`() {
-        var smartModeSelected = true
+    fun `SearchSuggestionsOverlay omits bulky mode chips while TopAppBar inline sparkle toggles Smart Search`() {
+        prefs.isLoggedIn = true
+        prefs.serverUrl = ""
+        prefs.smartSearchExtensionChecked = true
+        prefs.smartSearchExtensionInstalled = true
+        prefs.smartSearchCanUse = true
+        prefs.smartSearchUserPref = -1
+
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        vm.openGlobalSearch()
+
         composeRule.setContent {
-            SearchSuggestionsOverlay(
-                searchQuery = "sunset",
-                searchSuggestions = emptyList(),
-                localSearchHistory = emptyList(),
-                isSmartSearchEnabled = false,
-                isSmartSearchModeActive = false,
-                onSuggestionClick = {},
-                onHistoryClick = {},
-                onRemoveToken = {}
-            )
+            androidx.compose.material3.MaterialTheme {
+                com.example.ui.GalleryScreen(viewModel = vm)
+            }
         }
         composeRule.waitForIdle()
+
+        // Bulky chips in suggestions overlay are gone
         composeRule.onNodeWithTag("search_mode_smart_chip").assertDoesNotExist()
         composeRule.onNodeWithTag("search_mode_standard_chip").assertDoesNotExist()
 
-        assertTrue(smartModeSelected)
-    }
-
-    @Test
-    fun `SearchSuggestionsOverlay displays mode switcher chips when Smart Search is enabled`() {
-        var currentMode = true
-        composeRule.setContent {
-            SearchSuggestionsOverlay(
-                searchQuery = "sunset",
-                searchSuggestions = emptyList(),
-                localSearchHistory = emptyList(),
-                isSmartSearchEnabled = true,
-                isSmartSearchModeActive = currentMode,
-                onSmartSearchModeChange = { currentMode = it },
-                onSuggestionClick = {},
-                onHistoryClick = {},
-                onRemoveToken = {}
-            )
-        }
+        // Normal search is active by default, minimal inline toggle switches between Normal & Smart Search
+        assertFalse(vm.isSmartSearchModeActive.value)
+        composeRule.onNodeWithTag("topbar_smart_search_toggle").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("search_mode_smart_chip").assertIsDisplayed()
-        composeRule.onNodeWithTag("search_mode_standard_chip").assertIsDisplayed().performClick()
-        assertFalse(currentMode)
+        assertTrue(vm.isSmartSearchModeActive.value)
+
+        composeRule.onNodeWithTag("topbar_smart_search_toggle").performClick()
+        composeRule.waitForIdle()
+        assertFalse(vm.isSmartSearchModeActive.value)
     }
 
     @Test
@@ -533,5 +529,184 @@ class SmartSearchExtensionTest {
             .performScrollTo()
             .assertIsNotEnabled()
             .assertIsOff()
+    }
+
+    @Test
+    fun `detectSmartSearchExtension inspects client js script to discover custom search route`() {
+        api.client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                when (req.url.encodedPath) {
+                    "/pgapi/extension/ui-config" -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(
+                            """
+                            {
+                              "error": null,
+                              "result": {
+                                "extensions": [
+                                  {
+                                    "id": "pigallery2-smart-search-extension",
+                                    "script": "/pgapi/extension/pigallery2-smart-search-extension/client.js",
+                                    "enabled": true
+                                  }
+                                ]
+                              }
+                            }
+                            """.trimIndent().toResponseBody("application/json".toMediaType())
+                        )
+                        .build()
+                    "/pgapi/extension/pigallery2-smart-search-extension/client.js" -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(
+                            """
+                            fetch('/pgapi/extension/pigallery2-smart-search-extension/vibe?q=' + encodeURIComponent(query));
+                            """.trimIndent().toResponseBody("application/javascript".toMediaType())
+                        )
+                        .build()
+                    "/pgapi/extension/pigallery2-smart-search-extension/vibe" -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(
+                            """
+                            {"error": null, "result": {"searchResult": {"media": [{"id": 77, "name": "snow_car.jpg", "directory": {"path": "Winter", "name": "2026"}}]}}}
+                            """.trimIndent().toResponseBody("application/json".toMediaType())
+                        )
+                        .build()
+                    else -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(404)
+                        .message("Not Found")
+                        .body("""{"error":{"code":404},"result":null}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+            }
+            .build()
+
+        val info = api.detectSmartSearchExtension("https://gallery.example.org", "c=1", "/pgapi")
+        assertTrue(info.installed)
+        assertEquals("/pgapi/extension/pigallery2-smart-search-extension/vibe", info.searchEndpoint)
+        assertTrue(prefs.smartSearchDiscoveredEndpoints.contains("/pgapi/extension/pigallery2-smart-search-extension/vibe"))
+
+        val searchDir = api.smartSearch("https://gallery.example.org", "car with snow", "c=1", "/pgapi")
+        assertEquals(1, searchDir.media?.size)
+        assertEquals("snow_car.jpg", searchDir.media?.first()?.name)
+    }
+
+    @Test
+    fun `smartSearch clears stale endpoint and throws SmartSearchEndpointNotFoundException when all routes 404`() {
+        prefs.smartSearchExtensionInstalled = true
+        prefs.smartSearchEndpoint = "/pgapi/extension/semantic-search/search"
+
+        api.client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(404)
+                    .message("Not Found")
+                    .body("""{"error":{"code":404},"result":null}""".toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        var caught: Throwable? = null
+        try {
+            api.smartSearch("https://gallery.example.org", "car with snow", "c=1", "/pgapi")
+        } catch (t: Throwable) {
+            caught = t
+        }
+        assertTrue(caught is com.example.data.SmartSearchEndpointNotFoundException)
+        assertEquals("", prefs.smartSearchEndpoint)
+    }
+
+    @Test
+    fun `Smart Search mode is strictly scoped to Gallery tab and resets when switching tabs`() {
+        prefs.serverUrl = "https://gallery.example.org"
+        prefs.smartSearchExtensionChecked = true
+        prefs.smartSearchExtensionInstalled = true
+        prefs.smartSearchCanUse = true
+        prefs.smartSearchUserPref = -1
+
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        vm.setActiveTab(com.example.ui.ActiveTab.GALLERY)
+        vm.setSmartSearchModeActive(true)
+        assertTrue(vm.isSmartSearchModeActive.value)
+        assertTrue(vm.shouldUseSmartSearchFor("sunset at the beach"))
+
+        // Switching to Albums resets Smart Search mode
+        vm.setActiveTab(com.example.ui.ActiveTab.ALBUMS)
+        assertFalse(vm.isSmartSearchModeActive.value)
+        assertFalse(vm.shouldUseSmartSearchFor("sunset at the beach"))
+
+        // Cannot activate Smart Search while on non-Gallery tabs
+        vm.setSmartSearchModeActive(true)
+        assertFalse(vm.isSmartSearchModeActive.value)
+        assertFalse(vm.shouldUseSmartSearchFor("sunset at the beach"))
+
+        vm.setActiveTab(com.example.ui.ActiveTab.PERSONS)
+        vm.setSmartSearchModeActive(true)
+        assertFalse(vm.isSmartSearchModeActive.value)
+        assertFalse(vm.shouldUseSmartSearchFor("sunset at the beach"))
+
+        vm.setActiveTab(com.example.ui.ActiveTab.REDISCOVER)
+        vm.setSmartSearchModeActive(true)
+        assertFalse(vm.isSmartSearchModeActive.value)
+        assertFalse(vm.shouldUseSmartSearchFor("sunset at the beach"))
+
+        // Calling openGlobalSearch from another tab switches to Gallery and defaults to Normal Search
+        vm.setActiveTab(com.example.ui.ActiveTab.GALLERY)
+        vm.setSmartSearchModeActive(true)
+        assertTrue(vm.isSmartSearchModeActive.value)
+        vm.setActiveTab(com.example.ui.ActiveTab.ALBUMS)
+        assertFalse(vm.isSmartSearchModeActive.value)
+        vm.openGlobalSearch()
+        assertEquals(com.example.ui.ActiveTab.GALLERY, vm.activeTab.value)
+        assertFalse(vm.isSmartSearchModeActive.value)
+    }
+
+    @Test
+    fun `TopAppBar Smart Search toggle appears only in Gallery search and never in Albums or Persons search`() {
+        prefs.isLoggedIn = true
+        prefs.serverUrl = ""
+        prefs.smartSearchExtensionChecked = true
+        prefs.smartSearchExtensionInstalled = true
+        prefs.smartSearchCanUse = true
+        prefs.smartSearchUserPref = -1
+
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        vm.openGlobalSearch()
+
+        composeRule.setContent {
+            androidx.compose.material3.MaterialTheme {
+                com.example.ui.GalleryScreen(viewModel = vm)
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("topbar_smart_search_toggle").assertIsDisplayed()
+
+        // Albums search bar must never show Smart Search toggle
+        vm.setActiveTab(com.example.ui.ActiveTab.ALBUMS)
+        vm.setAlbumsSearchActive(true)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("topbar_search_field").assertIsDisplayed()
+        composeRule.onNodeWithTag("topbar_smart_search_toggle").assertDoesNotExist()
+
+        // Persons search bar must never show Smart Search toggle
+        vm.setActiveTab(com.example.ui.ActiveTab.PERSONS)
+        vm.setPersonsSearchActive(true)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("topbar_search_field").assertIsDisplayed()
+        composeRule.onNodeWithTag("topbar_smart_search_toggle").assertDoesNotExist()
     }
 }

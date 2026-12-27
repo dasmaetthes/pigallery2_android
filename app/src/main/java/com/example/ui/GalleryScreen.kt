@@ -242,6 +242,14 @@ fun GalleryScreen(
         }
     }
 
+    LaunchedEffect(Unit) {
+        viewModel.smartSearchNoticeEvents.collect { notice ->
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                Toast.makeText(context, notice, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     LaunchedEffect(saveAlbumState) {
         if (saveAlbumState is SaveAlbumUiState.Success) {
             val savedName = (saveAlbumState as SaveAlbumUiState.Success).albumName
@@ -508,20 +516,10 @@ fun GalleryScreen(
                                 selected = activeTab == ActiveTab.FACE_REVIEW,
                                 onClick = { viewModel.setActiveTab(ActiveTab.FACE_REVIEW) },
                                 icon = {
-                                    BadgedBox(
-                                        badge = {
-                                            Badge {
-                                                Text(
-                                                    text = if (faceReviewPendingCount > 99) "99+" else faceReviewPendingCount.toString()
-                                                )
-                                            }
-                                        }
-                                    ) {
-                                        Icon(
-                                            imageVector = if (activeTab == ActiveTab.FACE_REVIEW) Icons.Filled.Face else Icons.Outlined.Face,
-                                            contentDescription = stringResource(R.string.face_review_title)
-                                        )
-                                    }
+                                    Icon(
+                                        imageVector = if (activeTab == ActiveTab.FACE_REVIEW) Icons.Filled.Face else Icons.Outlined.Face,
+                                        contentDescription = stringResource(R.string.face_review_title)
+                                    )
                                 },
                                 label = {
                                     Text(
@@ -635,6 +633,13 @@ fun GalleryScreen(
                                 }
                             }
                         )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .windowInsetsTopHeight(TopAppBarDefaults.windowInsets)
+                                .background(MaterialTheme.colorScheme.surface)
+                        )
                     }
                 },
                 bottomBar = {
@@ -686,20 +691,10 @@ fun GalleryScreen(
                                     selected = activeTab == ActiveTab.FACE_REVIEW,
                                     onClick = { viewModel.setActiveTab(ActiveTab.FACE_REVIEW) },
                                     icon = {
-                                        BadgedBox(
-                                            badge = {
-                                                Badge {
-                                                    Text(
-                                                        text = if (faceReviewPendingCount > 99) "99+" else faceReviewPendingCount.toString()
-                                                    )
-                                                }
-                                            }
-                                        ) {
-                                            Icon(
-                                                imageVector = if (activeTab == ActiveTab.FACE_REVIEW) Icons.Filled.Face else Icons.Outlined.Face,
-                                                contentDescription = stringResource(R.string.face_review_title)
-                                            )
-                                        }
+                                        Icon(
+                                            imageVector = if (activeTab == ActiveTab.FACE_REVIEW) Icons.Filled.Face else Icons.Outlined.Face,
+                                            contentDescription = stringResource(R.string.face_review_title)
+                                        )
                                     },
                                     label = {
                                         Text(
@@ -788,7 +783,9 @@ fun GalleryScreen(
                                     viewModel = viewModel,
                                     onChangesMade = {
                                         viewModel.refreshAfterXmpChanges(includePersons = true)
-                                    }
+                                    },
+                                    onOpenSettings = { viewModel.setActiveTab(ActiveTab.SETTINGS) },
+                                    onOpenAbout = { showAboutDialog = true }
                                 )
                                 ActiveTab.REDISCOVER -> RediscoverTabContent(
                                     viewModel = viewModel,
@@ -1218,48 +1215,6 @@ fun SearchSuggestionsOverlay(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        if (isSmartSearchEnabled) {
-            FlowRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilterChip(
-                    selected = isSmartSearchModeActive,
-                    onClick = { onSmartSearchModeChange(true) },
-                    label = { Text(stringResource(R.string.smart_search_mode_chip)) },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Default.AutoAwesome,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    },
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .tvFocus(shape = RoundedCornerShape(10.dp))
-                        .testTag("search_mode_smart_chip")
-                )
-                FilterChip(
-                    selected = !isSmartSearchModeActive,
-                    onClick = { onSmartSearchModeChange(false) },
-                    label = { Text(stringResource(R.string.standard_search_mode_chip)) },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Default.Search,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    },
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .tvFocus(shape = RoundedCornerShape(10.dp))
-                        .testTag("search_mode_standard_chip")
-                )
-            }
-        }
         if (tokens.isNotEmpty() || showQuickSearchButton) {
             FlowRow(
                 modifier = Modifier

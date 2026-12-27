@@ -584,8 +584,12 @@
     <string name="smart_search_recheck_cd">Re-check Smart Search extension availability</string>
     <string name="smart_search_mode_chip">Smart Search</string>
     <string name="standard_search_mode_chip">Standard</string>
+    <string name="smart_search_toggle_enable">Switch to Smart Search</string>
+    <string name="smart_search_toggle_disable">Switch to Normal Search</string>
     <string name="smart_search_placeholder">Describe what you\'re looking for…</string>
     <string name="smart_search_unavailable_error">Smart Search extension is not installed or enabled on the server.</string>
+    <string name="smart_search_endpoint_unavailable">Smart Search endpoint could not be reached on this server. Try normal search or check extension logs.</string>
+    <string name="smart_search_fallback_notice">Smart Search endpoint unavailable — showing standard search results</string>
 
     <!-- XMP Metadata Editor Extension -->
     <string name="xmp_editor_title">XMP Metadata Editor</string>

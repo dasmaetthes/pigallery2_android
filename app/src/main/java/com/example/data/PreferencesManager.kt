@@ -65,8 +65,11 @@ class PreferencesManager(context: Context) {
         private const val KEY_SMART_SEARCH_DETECTOR_VERSION = "smart_search_detector_version"
         private const val KEY_SMART_SEARCH_EXT_ID = "smart_search_ext_id"
         private const val KEY_SMART_SEARCH_ENDPOINT = "smart_search_endpoint"
+        private const val KEY_SMART_SEARCH_SCRIPT_URL = "smart_search_script_url"
+        private const val KEY_SMART_SEARCH_QUERY_PREFIX = "smart_search_query_prefix"
+        private const val KEY_SMART_SEARCH_DISCOVERED_ENDPOINTS = "smart_search_discovered_endpoints"
         private const val KEY_SMART_SEARCH_USER_PREF = "smart_search_user_pref"
-        private const val SMART_SEARCH_DETECTOR_VERSION = 2
+        private const val SMART_SEARCH_DETECTOR_VERSION = 3
         private const val KEY_XMP_EDITOR_EXT_CHECKED = "xmp_editor_ext_checked"
         private const val KEY_XMP_EDITOR_EXT_INSTALLED = "xmp_editor_ext_installed"
         private const val KEY_XMP_EDITOR_CAN_EDIT = "xmp_editor_can_edit"
@@ -275,6 +278,25 @@ class PreferencesManager(context: Context) {
     var smartSearchEndpoint: String
         get() = prefs.getString(KEY_SMART_SEARCH_ENDPOINT, "") ?: ""
         set(value) = prefs.edit { putString(KEY_SMART_SEARCH_ENDPOINT, value) }
+
+    var smartSearchScriptUrl: String
+        get() = prefs.getString(KEY_SMART_SEARCH_SCRIPT_URL, "") ?: ""
+        set(value) = prefs.edit { putString(KEY_SMART_SEARCH_SCRIPT_URL, value) }
+
+    var smartSearchQueryPrefix: String
+        get() = prefs.getString(KEY_SMART_SEARCH_QUERY_PREFIX, "") ?: ""
+        set(value) = prefs.edit { putString(KEY_SMART_SEARCH_QUERY_PREFIX, value) }
+
+    var smartSearchDiscoveredEndpoints: List<String>
+        get() {
+            val raw = prefs.getString(KEY_SMART_SEARCH_DISCOVERED_ENDPOINTS, "") ?: ""
+            if (raw.isBlank()) return emptyList()
+            return raw.split('\n').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        }
+        set(value) {
+            val encoded = value.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(12).joinToString("\n")
+            prefs.edit { putString(KEY_SMART_SEARCH_DISCOVERED_ENDPOINTS, encoded) }
+        }
 
     /**
      * Tri-state user preference for Smart Search when the extension is installed:
@@ -584,6 +606,9 @@ class PreferencesManager(context: Context) {
             remove(KEY_SMART_SEARCH_DETECTOR_VERSION)
             remove(KEY_SMART_SEARCH_EXT_ID)
             remove(KEY_SMART_SEARCH_ENDPOINT)
+            remove(KEY_SMART_SEARCH_SCRIPT_URL)
+            remove(KEY_SMART_SEARCH_QUERY_PREFIX)
+            remove(KEY_SMART_SEARCH_DISCOVERED_ENDPOINTS)
             remove(KEY_SMART_SEARCH_USER_PREF)
             remove(KEY_XMP_EDITOR_EXT_CHECKED)
             remove(KEY_XMP_EDITOR_EXT_INSTALLED)

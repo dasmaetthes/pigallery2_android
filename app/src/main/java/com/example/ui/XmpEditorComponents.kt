@@ -1,8 +1,6 @@
 package com.example.ui
 
-import android.graphics.drawable.ColorDrawable
 import android.os.Build
-import android.view.ViewGroup
 import android.view.WindowManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -34,6 +32,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -45,9 +44,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -56,6 +52,7 @@ import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.example.R
 import com.example.data.XmpEditorHelper
+import com.example.findActivity
 import kotlin.math.max
 import kotlin.math.min
 
@@ -64,57 +61,70 @@ internal val XmpSuggestionAmberColor = Color(0xFFFFB300)
 internal val XmpUnsavedGreenColor = Color(0xFF2E7D32)
 
 /**
- * Edge-to-edge full-screen Compose [Dialog] that forces `MATCH_PARENT` window bounds,
- * `decorFitsSystemWindows = false`, transparent system bars, and keeps system bars visible
- * even when opened over a full-screen immersive media viewer.
+ * Edge-to-edge full-screen in-window modal overlay that absorbs background input and keeps the
+ * Activity's status and navigation bars visible even when launched over an immersive media viewer.
  */
 @Composable
+@Suppress("UNUSED_PARAMETER")
 internal fun FullScreenModalDialog(
     onDismissRequest: () -> Unit,
     dismissOnBackPress: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
-    Dialog(
-        onDismissRequest = onDismissRequest,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
-            dismissOnBackPress = dismissOnBackPress,
-            dismissOnClickOutside = false
-        )
-    ) {
-        val view = LocalView.current
-        DisposableEffect(view, isLightSurface) {
-            val win = (view.parent as? DialogWindowProvider)?.window
-            if (win != null) {
-                try {
-                    WindowCompat.setDecorFitsSystemWindows(win, false)
-                    win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-                    win.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
-                    win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-                    @Suppress("DEPRECATION")
-                    win.statusBarColor = android.graphics.Color.TRANSPARENT
-                    @Suppress("DEPRECATION")
-                    win.navigationBarColor = android.graphics.Color.TRANSPARENT
-                    @Suppress("DEPRECATION")
-                    win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        win.attributes = win.attributes.apply {
-                            layoutInDisplayCutoutMode =
-                                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                        }
+    val context = LocalContext.current
+    val view = LocalView.current
+    val activityWindow = remember(context, view) { context.findActivity()?.window }
+
+    DisposableEffect(activityWindow, view, isLightSurface) {
+        activityWindow?.let { win ->
+            try {
+                WindowCompat.setDecorFitsSystemWindows(win, false)
+                @Suppress("DEPRECATION")
+                win.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+                @Suppress("DEPRECATION")
+                win.addFlags(WindowManager.LayoutParams.FLAG_FORCE_NOT_FULLSCREEN)
+                @Suppress("DEPRECATION")
+                win.statusBarColor = android.graphics.Color.TRANSPARENT
+                @Suppress("DEPRECATION")
+                win.navigationBarColor = android.graphics.Color.TRANSPARENT
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    win.attributes = win.attributes.apply {
+                        layoutInDisplayCutoutMode =
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                     }
-                    val controller = WindowInsetsControllerCompat(win, win.decorView)
-                    controller.show(WindowInsetsCompat.Type.systemBars())
-                    controller.isAppearanceLightStatusBars = isLightSurface
-                    controller.isAppearanceLightNavigationBars = isLightSurface
+                }
+                val controller = WindowInsetsControllerCompat(win, view)
+                controller.show(WindowInsetsCompat.Type.systemBars())
+                controller.isAppearanceLightStatusBars = isLightSurface
+                controller.isAppearanceLightNavigationBars = isLightSurface
+            } catch (_: Exception) {
+                // Ignore window customization errors on Robolectric or restricted devices
+            }
+        }
+        onDispose {
+            activityWindow?.let { win ->
+                try {
+                    @Suppress("DEPRECATION")
+                    win.clearFlags(WindowManager.LayoutParams.FLAG_FORCE_NOT_FULLSCREEN)
                 } catch (_: Exception) {
-                    // Ignore window customization errors on Robolectric or restricted devices
                 }
             }
-            onDispose { }
         }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        event.changes.forEach { it.consume() }
+                    }
+                }
+            }
+    ) {
         content()
     }
 }

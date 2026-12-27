@@ -23,6 +23,10 @@ class UnauthorizedSessionException(
     message: String = "Unauthorized. Session might have expired."
 ) : IOException(message)
 
+class SmartSearchEndpointNotFoundException(
+    message: String
+) : IOException(message)
+
 // Moshi Models
 data class LoginResult(
     val username: String?,
@@ -1528,6 +1532,78 @@ class PiGalleryApi(private val context: android.content.Context) {
         return info
     }
 
+    private fun enrichInfoWithClientScript(
+        sanitizedUrl: String,
+        cleanPrefix: String,
+        cookies: String,
+        info: SmartSearchExtensionInfo
+    ): SmartSearchExtensionInfo {
+        if (!info.installed || info.scriptUrl.isBlank()) return info
+        val baseHost = sanitizedUrl.toHttpUrlOrNull()?.host
+        val rawScript = info.scriptUrl.trim()
+        val candidateUrls = buildList {
+            when {
+                rawScript.startsWith("http://", ignoreCase = true) ||
+                    rawScript.startsWith("https://", ignoreCase = true) -> {
+                    val parsed = rawScript.toHttpUrlOrNull()
+                    if (parsed != null && parsed.host == baseHost) {
+                        add(rawScript)
+                    }
+                }
+                cleanPrefix.isNotEmpty() && rawScript.startsWith(cleanPrefix) -> {
+                    add("$sanitizedUrl$rawScript")
+                }
+                rawScript.startsWith("/") -> {
+                    add("$sanitizedUrl$rawScript")
+                    if (cleanPrefix.isNotEmpty()) {
+                        add("$sanitizedUrl$cleanPrefix$rawScript")
+                    }
+                }
+                else -> {
+                    if (cleanPrefix.isNotEmpty()) {
+                        add("$sanitizedUrl$cleanPrefix/$rawScript")
+                    }
+                    add("$sanitizedUrl/$rawScript")
+                }
+            }
+        }.distinct()
+
+        for (scriptUrl in candidateUrls) {
+            try {
+                val reqBuilder = Request.Builder().url(scriptUrl).get()
+                if (cookies.isNotEmpty()) {
+                    reqBuilder.addHeader("Cookie", cookies)
+                }
+                client.newCall(reqBuilder.build()).execute().use { response ->
+                    if (!response.isSuccessful) return@use
+                    val contentLength = response.body?.contentLength() ?: -1L
+                    if (contentLength > 512L * 1024L) return@use
+                    val scriptBody = response.body?.string().orEmpty().take(512 * 1024)
+                    if (scriptBody.isBlank() || isHtmlResponse(scriptBody)) return@use
+                    val hints = SmartSearchExtensionHelper.extractHintsFromClientScript(
+                        scriptBody = scriptBody,
+                        apiPrefix = cleanPrefix,
+                        extensionId = info.extensionId
+                    )
+                    if (hints.endpoints.isNotEmpty() || hints.queryPrefix.isNotBlank()) {
+                        val mergedEndpoints = (listOf(info.searchEndpoint) + hints.endpoints)
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                            .distinct()
+                        return info.copy(
+                            searchEndpoint = info.searchEndpoint.ifBlank { hints.endpoints.firstOrNull().orEmpty() },
+                            queryPrefix = info.queryPrefix.ifBlank { hints.queryPrefix },
+                            discoveredEndpoints = mergedEndpoints
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+                // Ignore transient script inspection failures
+            }
+        }
+        return info
+    }
+
     /**
      * Checks whether the PiGallery2 Smart Search extension (`pigallery2-smart-search-extension`)
      * is installed and enabled on the server, working for both Admin and normal User roles.
@@ -1575,7 +1651,7 @@ class PiGalleryApi(private val context: android.content.Context) {
 
         // 1. Check PiGallery2 4.0 role-filtered UI extensions config
         inspectConfigUrl("$sanitizedUrl$cleanPrefix/extension/ui-config")?.let { found ->
-            val resolved = resolveRoleConstraint(found)
+            val resolved = enrichInfoWithClientScript(sanitizedUrl, cleanPrefix, cookies, resolveRoleConstraint(found))
             persistSmartSearchExtensionInfo(resolved)
             return resolved
         }
@@ -1598,15 +1674,25 @@ class PiGalleryApi(private val context: android.content.Context) {
                             val parsed = parseAnyJsonSafe(jsonSlice) ?: continue
                             val info = SmartSearchExtensionHelper.inspectExtensionConfig(parsed)
                             if (info != null) {
-                                val resolved = resolveRoleConstraint(info)
-                                persistSmartSearchExtensionInfo(resolved)
-                                return resolved
+                                val enriched = enrichInfoWithClientScript(
+                                    sanitizedUrl,
+                                    cleanPrefix,
+                                    cookies,
+                                    resolveRoleConstraint(info)
+                                )
+                                persistSmartSearchExtensionInfo(enriched)
+                                return enriched
                             }
                         }
                         SmartSearchExtensionHelper.findSmartSearchInHtmlScripts(htmlBody)?.let { info ->
-                            val resolved = resolveRoleConstraint(info)
-                            persistSmartSearchExtensionInfo(resolved)
-                            return resolved
+                            val enriched = enrichInfoWithClientScript(
+                                sanitizedUrl,
+                                cleanPrefix,
+                                cookies,
+                                resolveRoleConstraint(info)
+                            )
+                            persistSmartSearchExtensionInfo(enriched)
+                            return enriched
                         }
                     }
                 }
@@ -1622,17 +1708,17 @@ class PiGalleryApi(private val context: android.content.Context) {
         )
         for (listUrl in listUrls) {
             inspectConfigUrl(listUrl)?.let { found ->
-                val resolved = resolveRoleConstraint(found)
-                persistSmartSearchExtensionInfo(resolved)
-                return resolved
+                val enriched = enrichInfoWithClientScript(sanitizedUrl, cleanPrefix, cookies, resolveRoleConstraint(found))
+                persistSmartSearchExtensionInfo(enriched)
+                return enriched
             }
         }
 
         // 4. Check /settings (Admin-only on PiGallery2; returns 403 for non-Admin users and is skipped cleanly)
         inspectConfigUrl("$sanitizedUrl$cleanPrefix/settings")?.let { found ->
-            val resolved = resolveRoleConstraint(found)
-            persistSmartSearchExtensionInfo(resolved)
-            return resolved
+            val enriched = enrichInfoWithClientScript(sanitizedUrl, cleanPrefix, cookies, resolveRoleConstraint(found))
+            persistSmartSearchExtensionInfo(enriched)
+            return enriched
         }
 
         var forbiddenFallback: SmartSearchExtensionInfo? = null
@@ -1788,9 +1874,21 @@ class PiGalleryApi(private val context: android.content.Context) {
             if (info.searchEndpoint.isNotBlank()) {
                 prefs.smartSearchEndpoint = info.searchEndpoint
             }
+            if (info.scriptUrl.isNotBlank()) {
+                prefs.smartSearchScriptUrl = info.scriptUrl
+            }
+            if (info.queryPrefix.isNotBlank()) {
+                prefs.smartSearchQueryPrefix = info.queryPrefix
+            }
+            if (info.discoveredEndpoints.isNotEmpty()) {
+                prefs.smartSearchDiscoveredEndpoints = info.discoveredEndpoints
+            }
         } else {
             prefs.smartSearchExtensionId = ""
             prefs.smartSearchEndpoint = ""
+            prefs.smartSearchScriptUrl = ""
+            prefs.smartSearchQueryPrefix = ""
+            prefs.smartSearchDiscoveredEndpoints = emptyList()
         }
     }
 
@@ -1814,12 +1912,14 @@ class PiGalleryApi(private val context: android.content.Context) {
         }
 
         val csrfToken = prefs.csrfToken
+        val cachedCustomEndpoint = prefs.smartSearchEndpoint.trim()
         val candidates = SmartSearchExtensionHelper.buildSearchCandidates(
             baseUrl = sanitizedUrl,
             apiPrefix = apiPrefix,
             discoveredExtensionId = prefs.smartSearchExtensionId,
-            customEndpoint = prefs.smartSearchEndpoint,
-            query = trimmedQuery
+            customEndpoint = cachedCustomEndpoint,
+            query = trimmedQuery,
+            extraDiscoveredEndpoints = prefs.smartSearchDiscoveredEndpoints
         )
         val postBodyJson = mapAdapter.toJson(
             mapOf(
@@ -1830,6 +1930,7 @@ class PiGalleryApi(private val context: android.content.Context) {
         )
         val jsonMediaType = "application/json; charset=utf-8".toMediaType()
         var lastError: IOException? = null
+        var sawNon404Failure = false
 
         for ((method, endpoint) in candidates) {
             val reqBuilder = Request.Builder().url(endpoint)
@@ -1855,7 +1956,16 @@ class PiGalleryApi(private val context: android.content.Context) {
                     )
                 }
                 if (response.code == 404 || response.code == 405) {
-                    lastError = IOException("Smart Search endpoint $method $endpoint not found (${response.code})")
+                    lastError = SmartSearchEndpointNotFoundException(
+                        "Smart Search endpoint $method $endpoint not found (${response.code})"
+                    )
+                    return@use
+                }
+                if (response.code == 400 || response.code == 422) {
+                    sawNon404Failure = true
+                    lastError = IOException(
+                        extractErrorMessage(bodyString) ?: "Server returned error code: ${response.code}"
+                    )
                     return@use
                 }
                 if (response.code == 204) {
@@ -1868,7 +1978,7 @@ class PiGalleryApi(private val context: android.content.Context) {
                     return ApiDirectory(-1, "Smart Search", "", emptyList(), emptyList())
                 }
                 if (isHtmlResponse(bodyString)) {
-                    lastError = IOException("Server returned HTML instead of JSON on $endpoint")
+                    lastError = SmartSearchEndpointNotFoundException("Server returned HTML instead of JSON on $endpoint")
                     return@use
                 }
 
@@ -1883,9 +1993,10 @@ class PiGalleryApi(private val context: android.content.Context) {
                     throw IOException(extractErrorMessage(bodyString) ?: "Server returned error: $errorObj")
                 }
 
-                // Cache working endpoint base path so subsequent searches hit it on the first try
+                // Cache working endpoint base path (avoid storing path-embedded query strings)
                 val endpointWithoutQuery = endpoint.substringBefore('?')
-                if (endpointWithoutQuery.startsWith(sanitizedUrl)) {
+                val querySuffix = "/${URLEncoder.encode(trimmedQuery, "UTF-8").replace("+", "%20")}"
+                if (endpointWithoutQuery.startsWith(sanitizedUrl) && !endpointWithoutQuery.endsWith(querySuffix)) {
                     val relativeEndpoint = endpointWithoutQuery.removePrefix(sanitizedUrl)
                     if (relativeEndpoint.isNotBlank() && prefs.smartSearchEndpoint != relativeEndpoint) {
                         prefs.smartSearchEndpoint = relativeEndpoint
@@ -1894,6 +2005,32 @@ class PiGalleryApi(private val context: android.content.Context) {
 
                 return parseSmartSearchResponse(responseMap)
             }
+        }
+
+        if (cachedCustomEndpoint.isNotEmpty()) {
+            prefs.smartSearchEndpoint = ""
+        }
+
+        if (!sawNon404Failure) {
+            val queryPrefix = prefs.smartSearchQueryPrefix.trim()
+            if (queryPrefix.isNotEmpty()) {
+                try {
+                    val prefixedText = if (queryPrefix.endsWith(":")) {
+                        "$queryPrefix$trimmedQuery"
+                    } else {
+                        "$queryPrefix:$trimmedQuery"
+                    }
+                    val prefixQueryJson = serializeQuery(mapOf("type" to 100, "text" to prefixedText))
+                    return search(sanitizedUrl, prefixQueryJson, cookies, apiPrefix)
+                } catch (auth: UnauthorizedSessionException) {
+                    throw auth
+                } catch (_: Exception) {
+                    // Fall through to SmartSearchEndpointNotFoundException
+                }
+            }
+            throw SmartSearchEndpointNotFoundException(
+                context.getString(com.example.R.string.smart_search_endpoint_unavailable)
+            )
         }
 
         throw lastError ?: IOException(context.getString(com.example.R.string.smart_search_unavailable_error))

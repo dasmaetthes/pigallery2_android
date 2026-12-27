@@ -109,4 +109,18 @@ class UpdateCheckerTest {
         assertTrue(viewModel.evaluateReleaseJson(draftJson, "2.7") is GalleryViewModel.UpdateState.UpToDate)
         assertTrue(viewModel.evaluateReleaseJson(prereleaseJson, "2.7") is GalleryViewModel.UpdateState.UpToDate)
     }
+
+    @Test
+    fun `VersionComparator handles CalVer 27_01 upgrades and downgrades properly`() {
+        assertFalse(VersionComparator.isRemoteNewer("3.0", "27.01"))
+        assertFalse(VersionComparator.isRemoteNewer("v3.0", "27.01"))
+        assertFalse(VersionComparator.isRemoteNewer("27.01", "27.01"))
+        assertFalse(VersionComparator.isRemoteNewer("v27.01", "27.01"))
+        assertFalse(VersionComparator.isRemoteNewer("27.01-beta.1", "27.01"))
+
+        assertTrue(VersionComparator.isRemoteNewer("27.01.1", "27.01"))
+        assertTrue(VersionComparator.isRemoteNewer("27.02", "27.01"))
+        assertTrue(VersionComparator.isRemoteNewer("v27.10", "27.02"))
+        assertTrue(VersionComparator.isRemoteNewer("27.01", "27.01-beta.1"))
+    }
 }

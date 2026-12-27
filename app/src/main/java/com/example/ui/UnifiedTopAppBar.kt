@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +22,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
@@ -54,6 +56,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -62,7 +65,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -677,7 +682,9 @@ private fun UnifiedTopBarTitleContent(
         if (activeTab == ActiveTab.GALLERY) {
             val isSmartSearchEnabled by viewModel.isSmartSearchEnabled.collectAsState()
             val isSmartSearchModeActive by viewModel.isSmartSearchModeActive.collectAsState()
-            val smartSearchActive = isSmartSearchEnabled && isSmartSearchModeActive
+            val smartSearchActive = activeTab == ActiveTab.GALLERY &&
+                isSmartSearchEnabled &&
+                isSmartSearchModeActive
             val fieldDownTarget = if (showSearchSuggestions) {
                 if (searchQuery.isNotBlank()) searchQuickActionFocusRequester else searchSuggestionsFocusRequester
             } else {
@@ -711,6 +718,60 @@ private fun UnifiedTopBarTitleContent(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                },
+                trailingIcon = if (activeTab == ActiveTab.GALLERY && isSmartSearchEnabled) {
+                    {
+                        val toggleBg by animateColorAsState(
+                            targetValue = if (isSmartSearchModeActive) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                Color.Transparent
+                            },
+                            animationSpec = tween(durationMillis = 180),
+                            label = "smartSearchToggleBg"
+                        )
+                        val toggleTint by animateColorAsState(
+                            targetValue = if (isSmartSearchModeActive) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            animationSpec = tween(durationMillis = 180),
+                            label = "smartSearchToggleTint"
+                        )
+                        IconButton(
+                            onClick = {
+                                viewModel.setSmartSearchModeActive(!isSmartSearchModeActive)
+                            },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .tvFocus(shape = CircleShape)
+                                .testTag("topbar_smart_search_toggle")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(toggleBg),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = stringResource(
+                                        if (isSmartSearchModeActive) {
+                                            R.string.smart_search_toggle_disable
+                                        } else {
+                                            R.string.smart_search_toggle_enable
+                                        }
+                                    ),
+                                    tint = toggleTint,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    null
                 },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),

@@ -704,12 +704,12 @@ fun MediaViewerDialog(
         }
     }
 
-    DisposableEffect(showBars, window, isMapOpen) {
+    DisposableEffect(showBars, window, isMapOpen, showXmpMetadataEditor) {
         window?.let { win ->
             try {
                 val controller = WindowInsetsControllerCompat(win, win.decorView)
                 controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                if (isMapOpen) {
+                if (isMapOpen || showXmpMetadataEditor) {
                     controller.show(WindowInsetsCompat.Type.systemBars())
                 } else {
                     if (showBars) {
@@ -731,7 +731,7 @@ fun MediaViewerDialog(
             .fillMaxSize()
             .background(Color.Black)
             .then(
-                if (!isTv && (dismissGestureEnabled || showMetadataGestureEnabled)) {
+                if (!isTv && !showXmpMetadataEditor && (dismissGestureEnabled || showMetadataGestureEnabled)) {
                     Modifier.pointerInput(showMetadata, dismissGestureEnabled, showMetadataGestureEnabled) {
                         var totalDragY = 0f
                         detectVerticalDragGestures(
@@ -1658,14 +1658,14 @@ fun MediaViewerDialog(
                     }
                 }
             }
+        }
 
-            if (showXmpMetadataEditor && effectiveXmpEditorEnabled) {
-                XmpMetadataEditorDialog(
-                    media = currentMedia,
-                    viewModel = viewModel,
-                    onDismiss = { showXmpMetadataEditor = false }
-                )
-            }
+        if (showXmpMetadataEditor && effectiveXmpEditorEnabled) {
+            XmpMetadataEditorDialog(
+                media = currentMedia,
+                viewModel = viewModel,
+                onDismiss = { showXmpMetadataEditor = false }
+            )
         }
     }
 }

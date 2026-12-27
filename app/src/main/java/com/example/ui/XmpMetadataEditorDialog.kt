@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -273,33 +274,39 @@ fun XmpMetadataEditorDialog(
                 .fillMaxSize()
                 .testTag("xmp_metadata_editor_dialog"),
             containerColor = MaterialTheme.colorScheme.surface,
-            contentWindowInsets = WindowInsets.safeDrawing,
+            contentWindowInsets = WindowInsets.systemBars,
             topBar = {
-                TopAppBar(
-                    title = {
-                        Text(
-                            text = stringResource(R.string.edit_metadata),
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    actions = {
-                        IconButton(
-                            onClick = { requestClose() },
-                            modifier = Modifier.testTag("xmp_editor_close_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = stringResource(R.string.cancel)
+                Column {
+                    TopAppBar(
+                        title = {
+                            Text(
+                                text = stringResource(R.string.edit_metadata),
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        navigationIcon = {
+                            IconButton(
+                                onClick = { requestClose() },
+                                modifier = Modifier.testTag("xmp_editor_close_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = stringResource(R.string.cancel)
+                                )
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        )
                     )
-                )
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                    )
+                }
             },
             bottomBar = {
                 Surface(
@@ -771,6 +778,7 @@ private fun XmpPhotoPreviewPane(
         placeholderMemoryCacheKey = placeholderCacheKey
     )
     val primaryColor = MaterialTheme.colorScheme.primary
+    val onPrimaryColor = MaterialTheme.colorScheme.onPrimary
     val textMeasurer = rememberTextMeasurer()
     val faceBadgeTextStyle = MaterialTheme.typography.labelSmall.copy(
         fontSize = 11.sp,
@@ -1080,17 +1088,30 @@ private fun XmpPhotoPreviewPane(
                                             .coerceIn(ox, (ox + dw - pillW).coerceAtLeast(ox))
                                         val pillY = (oy + (r.y + r.h / 2f) * dh + 3.dp.toPx())
                                             .coerceIn(oy, (oy + dh - pillH).coerceAtLeast(oy))
-                                        drawRoundRect(
-                                            color = color,
-                                            topLeft = Offset(pillX, pillY),
-                                            size = Size(pillW, pillH),
-                                            cornerRadius = pillRadius
-                                        )
-                                        drawText(
-                                            textLayoutResult = measured,
-                                            color = Color.White,
-                                            topLeft = Offset(pillX + padH, pillY + padV)
-                                        )
+                                         val pillTextColor = if (r.unsaved) {
+                                             Color.White
+                                         } else {
+                                             val bgLum = color.luminance()
+                                             val fgLum = onPrimaryColor.luminance()
+                                             if (abs(bgLum - fgLum) >= 0.25f) {
+                                                 onPrimaryColor
+                                             } else if (bgLum > 0.45f) {
+                                                 Color.Black
+                                             } else {
+                                                 Color.White
+                                             }
+                                         }
+                                         drawRoundRect(
+                                             color = color,
+                                             topLeft = Offset(pillX, pillY),
+                                             size = Size(pillW, pillH),
+                                             cornerRadius = pillRadius
+                                         )
+                                         drawText(
+                                             textLayoutResult = measured,
+                                             color = pillTextColor,
+                                             topLeft = Offset(pillX + padH, pillY + padV)
+                                         )
                                     }
                                 }
                                 suggestions.forEach { s ->
@@ -1468,12 +1489,6 @@ private fun XmpPhotoPreviewPane(
                                 ) {
                                     quickNames.forEach { name ->
                                         FilledTonalButton(onClick = { onApplyFaceName(name) }) {
-                                            Icon(
-                                                imageVector = Icons.Default.Check,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
                                             Text(stringResource(R.string.xmp_face_confirm_name, name), maxLines = 1)
                                         }
                                     }

@@ -2,6 +2,13 @@ package com.example.ui
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -13,6 +20,8 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -21,19 +30,25 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.data.*
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -52,12 +67,16 @@ private sealed class FaceReviewRoute {
 @Composable
 fun FaceReviewTabContent(
     viewModel: GalleryViewModel,
-    onChangesMade: () -> Unit = {}
+    onChangesMade: () -> Unit = {},
+    onOpenSettings: () -> Unit = { viewModel.setActiveTab(ActiveTab.SETTINGS) },
+    onOpenAbout: () -> Unit = {}
 ) {
     FaceReviewContent(
         viewModel = viewModel,
         isEmbeddedTab = true,
         onChangesMade = onChangesMade,
+        onOpenSettings = onOpenSettings,
+        onOpenAbout = onOpenAbout,
         onDismiss = {}
     )
 }
@@ -74,6 +93,8 @@ fun FaceReviewDialog(
         viewModel = viewModel,
         isEmbeddedTab = false,
         onChangesMade = {},
+        onOpenSettings = { viewModel.setActiveTab(ActiveTab.SETTINGS) },
+        onOpenAbout = {},
         onDismiss = onDismiss
     )
 }
@@ -84,6 +105,8 @@ private fun FaceReviewContent(
     viewModel: GalleryViewModel,
     isEmbeddedTab: Boolean,
     onChangesMade: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenAbout: () -> Unit,
     onDismiss: (madeChanges: Boolean) -> Unit
 ) {
     val context = LocalContext.current
@@ -103,13 +126,17 @@ private fun FaceReviewContent(
     var fullPhotoItemIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var assignPersonInput by remember { mutableStateOf("") }
     var showOtherPersonBar by remember { mutableStateOf(false) }
-    var showRestoreMenu by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
     var pendingRestoreMode by remember { mutableStateOf<String?>(null) }
     var singleAssignItem by remember { mutableStateOf<XmpFaceReviewItem?>(null) }
     var singleAssignInput by remember { mutableStateOf("") }
     var unknownLimit by remember { mutableStateOf(500) }
+    var isPersonSearchActive by remember { mutableStateOf(false) }
     var personSearchQuery by remember { mutableStateOf("") }
     var madeChanges by remember { mutableStateOf(false) }
+    val searchFieldFocusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
 
     fun loadOverview(limit: Int = unknownLimit) {
         isLoading = true
@@ -118,6 +145,9 @@ private fun FaceReviewContent(
             viewModel.loadFaceReviewOverview(limit = limit)
                 .onSuccess { data ->
                     overview = data
+                    if (data.enabled) {
+                        viewModel.updateFaceReviewPendingCount(data.totalPending)
+                    }
                     isLoading = false
                 }
                 .onFailure { err ->
@@ -209,6 +239,9 @@ private fun FaceReviewContent(
 
     fun openRoute(next: FaceReviewRoute) {
         route = next
+        if (next != FaceReviewRoute.Overview) {
+            isPersonSearchActive = false
+        }
         assignPersonInput = ""
         showOtherPersonBar = false
         fullPhotoItemIds = emptySet()
@@ -312,15 +345,18 @@ private fun FaceReviewContent(
     }
 
     fun handleBack() {
-        if (route != FaceReviewRoute.Overview) {
-            openRoute(FaceReviewRoute.Overview)
-        } else if (!isEmbeddedTab) {
-            onDismiss(madeChanges)
+        when {
+            route != FaceReviewRoute.Overview -> openRoute(FaceReviewRoute.Overview)
+            isPersonSearchActive -> {
+                isPersonSearchActive = false
+                personSearchQuery = ""
+            }
+            !isEmbeddedTab -> onDismiss(madeChanges)
         }
     }
 
     val bodyContent: @Composable () -> Unit = {
-        BackHandler(enabled = !isEmbeddedTab || route != FaceReviewRoute.Overview) { handleBack() }
+        BackHandler(enabled = !isEmbeddedTab || route != FaceReviewRoute.Overview || isPersonSearchActive) { handleBack() }
 
         Surface(
             modifier = Modifier
@@ -331,7 +367,7 @@ private fun FaceReviewContent(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(if (isEmbeddedTab) Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing))
+                    .then(if (isEmbeddedTab) Modifier else Modifier.navigationBarsPadding().imePadding())
             ) {
                 val data = overview
                 val subtitle = when {
@@ -343,26 +379,87 @@ private fun FaceReviewContent(
                         data.totalUnknownPending
                     )
                 }
+                val isSearchExpanded = route == FaceReviewRoute.Overview && isPersonSearchActive
+                val topBarContainerColor by animateColorAsState(
+                    targetValue = if (isSearchExpanded) {
+                        MaterialTheme.colorScheme.surfaceContainerLow
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    },
+                    animationSpec = tween(durationMillis = 180),
+                    label = "faceReviewTopBarContainerColor"
+                )
+
+                LaunchedEffect(isSearchExpanded) {
+                    if (isSearchExpanded) {
+                        try {
+                            delay(100)
+                            searchFieldFocusRequester.requestFocus()
+                        } catch (_: Exception) {}
+                    }
+                }
 
                 TopAppBar(
+                    modifier = if (isEmbeddedTab) Modifier.testTag("unified_top_app_bar") else Modifier,
                     windowInsets = if (isEmbeddedTab) WindowInsets(0, 0, 0, 0) else TopAppBarDefaults.windowInsets,
                     title = {
-                        Column {
-                            Text(
-                                text = stringResource(R.string.face_review_title),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (subtitle.isNotEmpty()) {
-                                Text(
-                                    text = subtitle,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                        AnimatedContent(
+                            targetState = isSearchExpanded,
+                            transitionSpec = {
+                                (fadeIn(animationSpec = tween(180)) +
+                                    slideInVertically(animationSpec = tween(180)) { it / 6 })
+                                    .togetherWith(fadeOut(animationSpec = tween(130)))
+                            },
+                            label = "faceReviewTopBarTitleTransition"
+                        ) { expanded ->
+                            if (expanded) {
+                                TextField(
+                                    value = personSearchQuery,
+                                    onValueChange = { personSearchQuery = it },
+                                    placeholder = {
+                                        Text(
+                                            text = stringResource(R.string.face_review_filter_people_placeholder),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                    keyboardActions = KeyboardActions(onSearch = {
+                                        keyboardController?.hide()
+                                        focusManager.clearFocus()
+                                    }),
+                                    colors = TextFieldDefaults.colors(
+                                        focusedContainerColor = Color.Transparent,
+                                        unfocusedContainerColor = Color.Transparent,
+                                        focusedIndicatorColor = MaterialTheme.colorScheme.primary,
+                                        unfocusedIndicatorColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(searchFieldFocusRequester)
+                                        .testTag("topbar_search_field")
                                 )
+                            } else {
+                                Column {
+                                    Text(
+                                        text = stringResource(R.string.face_review_title),
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (subtitle.isNotEmpty()) {
+                                        Text(
+                                            text = subtitle,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.testTag("topbar_subtitle")
+                                        )
+                                    }
+                                }
                             }
                         }
                     },
@@ -370,7 +467,9 @@ private fun FaceReviewContent(
                         if (!isEmbeddedTab || route != FaceReviewRoute.Overview) {
                             IconButton(
                                 onClick = { handleBack() },
-                                modifier = Modifier.testTag("face_review_nav_button")
+                                modifier = Modifier
+                                    .tvFocus(shape = CircleShape)
+                                    .testTag("face_review_nav_button")
                             ) {
                                 Icon(
                                     imageVector = if (route == FaceReviewRoute.Overview) Icons.Default.Close
@@ -384,74 +483,172 @@ private fun FaceReviewContent(
                         }
                     },
                     actions = {
-                        if (data != null && data.enabled && (data.dismissedFaces > 0 || data.trackedPhotoCount > 0)) {
-                            Box {
-                                IconButton(
-                                    onClick = { showRestoreMenu = true },
-                                    enabled = !isBusy && !isLoading,
-                                    modifier = Modifier.testTag("face_review_restore_menu_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Restore,
-                                        contentDescription = stringResource(R.string.face_review_recheck_dismissed)
-                                    )
-                                }
-                                DropdownMenu(
-                                    expanded = showRestoreMenu,
-                                    onDismissRequest = { showRestoreMenu = false }
-                                ) {
+                        if (route == FaceReviewRoute.Overview) {
+                            IconButton(
+                                onClick = {
+                                    if (isPersonSearchActive && personSearchQuery.isNotEmpty()) {
+                                        personSearchQuery = ""
+                                    } else {
+                                        isPersonSearchActive = !isPersonSearchActive
+                                        if (!isPersonSearchActive) {
+                                            personSearchQuery = ""
+                                        }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .tvFocus(shape = CircleShape)
+                                    .testTag(if (isSearchExpanded) "topbar_search_close_button" else "topbar_search_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (isSearchExpanded) Icons.Default.Close else Icons.Default.Search,
+                                    contentDescription = if (isSearchExpanded) {
+                                        stringResource(R.string.close_search)
+                                    } else {
+                                        stringResource(R.string.face_review_filter_people_placeholder)
+                                    }
+                                )
+                            }
+                        }
+
+                        val showMaintenanceItems = data != null &&
+                            data.enabled &&
+                            (data.dismissedFaces > 0 || data.trackedPhotoCount > 0)
+                        Box {
+                            IconButton(
+                                onClick = { showOverflowMenu = true },
+                                modifier = Modifier
+                                    .tvFocus(shape = CircleShape)
+                                    .testTag("more_options_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MoreVert,
+                                    contentDescription = stringResource(R.string.more_options)
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showOverflowMenu,
+                                onDismissRequest = { showOverflowMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.refresh)) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.Refresh,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    enabled = !isLoading && !isBusy,
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        loadOverview()
+                                    },
+                                    modifier = Modifier
+                                        .tvFocus(shape = RoundedCornerShape(8.dp))
+                                        .testTag("face_review_refresh_button")
+                                )
+                                if (showMaintenanceItems) {
+                                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                                     DropdownMenuItem(
                                         text = { Text(stringResource(R.string.face_review_recheck_matched)) },
-                                        enabled = data.dismissedFaces > 0,
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Default.Restore,
+                                                contentDescription = null
+                                            )
+                                        },
+                                        enabled = !isBusy && !isLoading && data!!.dismissedFaces > 0,
                                         onClick = {
-                                            showRestoreMenu = false
+                                            showOverflowMenu = false
                                             pendingRestoreMode = "matched"
                                         },
-                                        modifier = Modifier.testTag("face_review_restore_matched_item")
+                                        modifier = Modifier
+                                            .tvFocus(shape = RoundedCornerShape(8.dp))
+                                            .testTag("face_review_restore_matched_item")
                                     )
                                     DropdownMenuItem(
                                         text = { Text(stringResource(R.string.face_review_recheck_all, data.dismissedFaces)) },
-                                        enabled = data.dismissedFaces > 0,
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Default.Restore,
+                                                contentDescription = null
+                                            )
+                                        },
+                                        enabled = !isBusy && !isLoading && data.dismissedFaces > 0,
                                         onClick = {
-                                            showRestoreMenu = false
+                                            showOverflowMenu = false
                                             pendingRestoreMode = "all"
                                         },
-                                        modifier = Modifier.testTag("face_review_restore_all_item")
+                                        modifier = Modifier
+                                            .tvFocus(shape = RoundedCornerShape(8.dp))
+                                            .testTag("face_review_restore_all_item")
                                     )
-                                    HorizontalDivider()
                                     DropdownMenuItem(
                                         text = { Text(stringResource(R.string.face_review_cleanup_menu_item)) },
                                         leadingIcon = {
                                             Icon(
                                                 imageVector = Icons.Default.CleaningServices,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp)
+                                                contentDescription = null
                                             )
                                         },
-                                        enabled = data.trackedPhotoCount > 0,
+                                        enabled = !isBusy && !isLoading && data.trackedPhotoCount > 0,
                                         onClick = {
-                                            showRestoreMenu = false
+                                            showOverflowMenu = false
                                             pendingRestoreMode = "cleanup"
                                         },
-                                        modifier = Modifier.testTag("face_review_cleanup_db_item")
+                                        modifier = Modifier
+                                            .tvFocus(shape = RoundedCornerShape(8.dp))
+                                            .testTag("face_review_cleanup_db_item")
+                                    )
+                                }
+                                if (isEmbeddedTab) {
+                                    HorizontalDivider(
+                                        modifier = Modifier
+                                            .padding(vertical = 4.dp)
+                                            .testTag("menu_global_divider")
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.settings)) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Default.Settings,
+                                                contentDescription = null
+                                            )
+                                        },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            onOpenSettings()
+                                        },
+                                        modifier = Modifier
+                                            .tvFocus(shape = RoundedCornerShape(8.dp))
+                                            .testTag("menu_settings")
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.about)) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Default.Info,
+                                                contentDescription = null
+                                            )
+                                        },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            onOpenAbout()
+                                        },
+                                        modifier = Modifier
+                                            .tvFocus(shape = RoundedCornerShape(8.dp))
+                                            .testTag("menu_about")
                                     )
                                 }
                             }
                         }
-                        IconButton(
-                            onClick = { loadOverview() },
-                            enabled = !isLoading && !isBusy,
-                            modifier = Modifier.testTag("face_review_refresh_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = stringResource(R.string.face_review_refresh_cd)
-                            )
-                        }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        containerColor = topBarContainerColor
                     )
+                )
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
                 )
 
                 if (isBusy) {
@@ -918,7 +1115,6 @@ private fun FaceReviewOverviewContent(
         if (trimmedQuery.isEmpty()) overview.people
         else overview.people.filter { it.name.contains(trimmedQuery, ignoreCase = true) }
     }
-    val showPersonFilter = overview.people.size >= 3 || personSearchQuery.isNotEmpty()
     val isUnknownCapped = overview.loadedUnknownPending > 0 && overview.loadedUnknownPending < overview.totalUnknownPending
 
     LazyVerticalGrid(
@@ -933,53 +1129,12 @@ private fun FaceReviewOverviewContent(
         // Section 1: Known people waiting for confirmation
         if (overview.people.isNotEmpty()) {
             item(span = { GridItemSpan(maxLineSpan) }) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = stringResource(R.string.face_review_known_section, overview.totalMatchedPending),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    if (showPersonFilter) {
-                        OutlinedTextField(
-                            value = personSearchQuery,
-                            onValueChange = onPersonSearchQueryChange,
-                            placeholder = {
-                                Text(
-                                    text = stringResource(R.string.face_review_filter_people_placeholder),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.Search,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            trailingIcon = if (personSearchQuery.isNotEmpty()) {
-                                {
-                                    IconButton(
-                                        onClick = { onPersonSearchQueryChange("") },
-                                        modifier = Modifier.testTag("face_review_person_search_clear_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Close,
-                                            contentDescription = stringResource(R.string.clear),
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                            } else null,
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("face_review_person_search_input")
-                        )
-                    }
-                }
+                Text(
+                    text = stringResource(R.string.face_review_known_section, overview.totalMatchedPending),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
             }
             if (filteredPeople.isEmpty() && trimmedQuery.isNotEmpty()) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
@@ -1414,12 +1569,6 @@ private fun FaceReviewDetailContent(
                                 .weight(1f)
                                 .testTag("face_review_confirm_button")
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Check,
-                                contentDescription = null,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = stringResource(R.string.face_review_confirm),
                                 style = MaterialTheme.typography.labelMedium,

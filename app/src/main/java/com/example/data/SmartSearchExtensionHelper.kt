@@ -7,7 +7,15 @@ data class SmartSearchExtensionInfo(
     val extensionId: String = "",
     val searchEndpoint: String = "",
     val canUse: Boolean = installed,
-    val minRole: Int = UserRoles.USER
+    val minRole: Int = UserRoles.USER,
+    val scriptUrl: String = "",
+    val queryPrefix: String = "",
+    val discoveredEndpoints: List<String> = emptyList()
+)
+
+data class SmartSearchScriptHints(
+    val endpoints: List<String> = emptyList(),
+    val queryPrefix: String = ""
 )
 
 /**
@@ -24,6 +32,15 @@ object SmartSearchExtensionHelper {
         "smartsearch"
     )
 
+    private val UNSCOPED_EXTENSION_ROUTES = listOf(
+        "smart-search",
+        "semantic-search",
+        "vibe-search",
+        "clip-search",
+        "smartsearch",
+        "search"
+    )
+
     private val STRUCTURED_PREFIXES = setOf(
         "keyword", "tag", "person", "caption", "directory", "folder",
         "file-name", "filename", "position", "place", "date", "from", "to",
@@ -38,7 +55,22 @@ object SmartSearchExtensionHelper {
     )
 
     private val HTML_EXTENSION_SCRIPT_REGEX = Regex(
-        """(?:src|href)\s*=\s*["']([^"']*/extension/[^"']+)["']""",
+        """(?:src|href)\s*=\s*["']([^"']*(?:/extension/|smart[-_]?search|semantic[-_]?search)[^"']*)["']""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val SCRIPT_EXTENSION_ROUTE_REGEX = Regex(
+        """["'`]((?:https?://[^"'`\s]+)?/?(?:pgapi/|api/)?extension/[a-zA-Z0-9._~:/?#\[\]@!$&'()*+,;=%-]+)["'`]""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val SCRIPT_RELATIVE_SEARCH_ROUTE_REGEX = Regex(
+        """["'`](/+(?:search|query|semantic|semantic-search|smart-search|vibe-search|clip-search|similar|find)(?:/[a-zA-Z0-9._~:${'$'}{}-]+)*)["'`]""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val SCRIPT_QUERY_PREFIX_REGEX = Regex(
+        """["'`]((?:smart|semantic|vibe|clip|similar|ai):)["'`]""",
         RegexOption.IGNORE_CASE
     )
 
@@ -171,7 +203,7 @@ object SmartSearchExtensionHelper {
     fun findSmartSearchInHtmlScripts(html: String): SmartSearchExtensionInfo? {
         if (html.isBlank()) return null
         for (match in HTML_EXTENSION_SCRIPT_REGEX.findAll(html)) {
-            val url = match.groupValues.getOrNull(1) ?: continue
+            val url = match.groupValues.getOrNull(1)?.trim() ?: continue
             if (isSmartSearchIdentifier(url)) {
                 val extId = normalizeExtensionId(url).ifBlank { "pigallery2-smart-search-extension" }
                 return SmartSearchExtensionInfo(
@@ -179,11 +211,89 @@ object SmartSearchExtensionHelper {
                     extensionId = extId,
                     searchEndpoint = "",
                     canUse = true,
-                    minRole = UserRoles.USER
+                    minRole = UserRoles.USER,
+                    scriptUrl = url
                 )
             }
         }
         return null
+    }
+
+    private fun isStaticAssetPath(value: String): Boolean {
+        val clean = value.substringBefore('?').substringBefore('#').lowercase()
+        return clean.endsWith(".js") ||
+            clean.endsWith(".mjs") ||
+            clean.endsWith(".css") ||
+            clean.endsWith(".map") ||
+            clean.endsWith(".html") ||
+            clean.endsWith(".svg") ||
+            clean.endsWith(".png") ||
+            clean.endsWith(".jpg") ||
+            clean.endsWith(".woff") ||
+            clean.endsWith(".woff2")
+    }
+
+    /**
+     * Inspects an extension's client JS bundle (e.g., `client.js`) for custom REST API endpoints
+     * or custom search query prefixes (such as `smart:` or `semantic:`).
+     */
+    fun extractHintsFromClientScript(
+        scriptBody: String,
+        apiPrefix: String,
+        extensionId: String = ""
+    ): SmartSearchScriptHints {
+        if (scriptBody.isBlank()) return SmartSearchScriptHints()
+        val cleanPrefix = apiPrefix.trimEnd('/')
+        val cleanExtId = normalizeExtensionId(extensionId)
+        val endpoints = LinkedHashSet<String>()
+
+        for (match in SCRIPT_EXTENSION_ROUTE_REGEX.findAll(scriptBody)) {
+            val raw = match.groupValues.getOrNull(1)?.trim() ?: continue
+            if (isStaticAssetPath(raw)) continue
+            val normalized = raw
+                .substringBefore('?')
+                .substringBefore('#')
+                .trimEnd('/')
+                .replace("${'$'}{query}", "{query}")
+                .replace("${'$'}{q}", "{query}")
+                .replace("${'$'}{text}", "{query}")
+                .replace(Regex("""\$\{[^}]+\}"""), "{query}")
+            if (normalized.isNotBlank()) {
+                endpoints.add(normalized)
+            }
+        }
+
+        for (match in SCRIPT_RELATIVE_SEARCH_ROUTE_REGEX.findAll(scriptBody)) {
+            val rawRel = match.groupValues.getOrNull(1)?.trim() ?: continue
+            if (isStaticAssetPath(rawRel)) continue
+            val cleanRel = rawRel
+                .substringBefore('?')
+                .substringBefore('#')
+                .trimEnd('/')
+                .replace("${'$'}{query}", "{query}")
+                .replace("${'$'}{q}", "{query}")
+                .replace("${'$'}{text}", "{query}")
+                .replace(Regex("""\$\{[^}]+\}"""), "{query}")
+                .let { if (it.startsWith("/")) it else "/$it" }
+            if (cleanExtId.isNotBlank()) {
+                endpoints.add("$cleanPrefix/extension/$cleanExtId$cleanRel")
+            }
+            endpoints.add("$cleanPrefix/extension$cleanRel")
+        }
+
+        var queryPrefix = ""
+        for (match in SCRIPT_QUERY_PREFIX_REGEX.findAll(scriptBody)) {
+            val candidate = match.groupValues.getOrNull(1)?.trim().orEmpty()
+            if (candidate.isNotEmpty()) {
+                queryPrefix = candidate
+                break
+            }
+        }
+
+        return SmartSearchScriptHints(
+            endpoints = endpoints.take(12),
+            queryPrefix = queryPrefix
+        )
     }
 
     /**
@@ -259,6 +369,8 @@ object SmartSearchExtensionHelper {
                     val vMap = v as? Map<*, *>
                     val enabled = extractEnabledFlag(vMap, fallbackBoolean = v as? Boolean)
                     val endpoint = extractEndpointFromMap(vMap)
+                    val scriptUrl = extractScriptUrlFromMap(vMap)
+                    val queryPrefix = extractQueryPrefixFromMap(vMap)
                     val minRole = extractMinRoleFromMap(vMap)
                     val cleanId = normalizeExtensionId(keyStr).ifBlank { keyStr }
                     return SmartSearchExtensionInfo(
@@ -266,7 +378,9 @@ object SmartSearchExtensionHelper {
                         extensionId = cleanId,
                         searchEndpoint = endpoint,
                         canUse = enabled,
-                        minRole = minRole
+                        minRole = minRole,
+                        scriptUrl = scriptUrl,
+                        queryPrefix = queryPrefix
                     )
                 }
             }
@@ -326,9 +440,7 @@ object SmartSearchExtensionHelper {
             val value = (map[key] as? String)?.trim()
             if (!value.isNullOrEmpty() &&
                 (value.startsWith("/") || value.startsWith("http")) &&
-                !value.endsWith(".js", ignoreCase = true) &&
-                !value.endsWith(".mjs", ignoreCase = true) &&
-                !value.endsWith(".css", ignoreCase = true)
+                !isStaticAssetPath(value)
             ) {
                 return value
             }
@@ -337,6 +449,32 @@ object SmartSearchExtensionHelper {
         if (nestedAction != null) {
             val nested = extractEndpointFromMap(nestedAction)
             if (nested.isNotEmpty()) return nested
+        }
+        return ""
+    }
+
+    private fun extractScriptUrlFromMap(map: Map<*, *>?): String {
+        if (map == null) return ""
+        val keys = listOf("script", "scriptUrl", "module", "src", "file", "url", "path")
+        for (key in keys) {
+            val value = (map[key] as? String)?.trim()
+            if (!value.isNullOrEmpty() &&
+                (value.endsWith(".js", ignoreCase = true) || value.endsWith(".mjs", ignoreCase = true))
+            ) {
+                return value
+            }
+        }
+        return ""
+    }
+
+    private fun extractQueryPrefixFromMap(map: Map<*, *>?): String {
+        if (map == null) return ""
+        val keys = listOf("searchPrefix", "queryPrefix", "prefix", "searchTerm", "term", "operator")
+        for (key in keys) {
+            val value = (map[key] as? String)?.trim()
+            if (!value.isNullOrEmpty()) {
+                return if (value.endsWith(":")) value else "$value:"
+            }
         }
         return ""
     }
@@ -406,7 +544,9 @@ object SmartSearchExtensionHelper {
                         extensionId = explicitExtId,
                         searchEndpoint = extractEndpointFromMap(node),
                         canUse = enabled,
-                        minRole = extractMinRoleFromMap(node)
+                        minRole = extractMinRoleFromMap(node),
+                        scriptUrl = extractScriptUrlFromMap(node),
+                        queryPrefix = extractQueryPrefixFromMap(node)
                     )
                 }
 
@@ -421,7 +561,9 @@ object SmartSearchExtensionHelper {
                             extensionId = cleanId,
                             searchEndpoint = extractEndpointFromMap(vMap),
                             canUse = enabled,
-                            minRole = extractMinRoleFromMap(vMap)
+                            minRole = extractMinRoleFromMap(vMap),
+                            scriptUrl = extractScriptUrlFromMap(vMap),
+                            queryPrefix = extractQueryPrefixFromMap(vMap)
                         )
                     }
                     val nested = findInUiConfigTree(v, depth + 1)
@@ -436,7 +578,8 @@ object SmartSearchExtensionHelper {
                         installed = true,
                         extensionId = cleanId,
                         canUse = true,
-                        minRole = UserRoles.USER
+                        minRole = UserRoles.USER,
+                        scriptUrl = if (node.endsWith(".js", ignoreCase = true) || node.endsWith(".mjs", ignoreCase = true)) node else ""
                     )
                 } else {
                     null
@@ -477,8 +620,9 @@ object SmartSearchExtensionHelper {
             result.add(extId to "$baseExt/info")
         }
 
-        // Direct short routes used by some extensions via extension.RESTApi
-        result.add("smart-search" to "$sanitizedBase$cleanPrefix/extension/semantic-search/status")
+        // Direct short routes used by extensions via extension.RESTApi
+        result.add("smart-search" to "$sanitizedBase$cleanPrefix/extension/smart-search/status")
+        result.add("semantic-search" to "$sanitizedBase$cleanPrefix/extension/semantic-search/status")
         return result.toList()
     }
 
@@ -512,8 +656,49 @@ object SmartSearchExtensionHelper {
             result.add(extId to "$baseExt/search")
             result.add(extId to baseExt)
         }
+        result.add("smart-search" to "$sanitizedBase$cleanPrefix/extension/smart-search")
+        result.add("semantic-search" to "$sanitizedBase$cleanPrefix/extension/semantic-search")
         result.add("semantic-search" to "$sanitizedBase$cleanPrefix/extension/semantic-search/search")
         return result.toList()
+    }
+
+    private fun resolveEndpointUrl(
+        sanitizedBase: String,
+        cleanPrefix: String,
+        rawEndpoint: String
+    ): String {
+        val trimmed = rawEndpoint.trim()
+        return when {
+            trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("https://", ignoreCase = true) -> trimmed.trimEnd('/')
+            trimmed.startsWith(cleanPrefix) -> "$sanitizedBase${trimmed.trimEnd('/')}"
+            trimmed.startsWith("/") -> "$sanitizedBase$cleanPrefix${trimmed.trimEnd('/')}"
+            else -> "$sanitizedBase$cleanPrefix/${trimmed.trimEnd('/')}"
+        }
+    }
+
+    private fun appendEndpointCandidates(
+        target: LinkedHashSet<Pair<String, String>>,
+        resolvedUrl: String,
+        encodedQuery: String
+    ) {
+        if (resolvedUrl.isBlank()) return
+        if (resolvedUrl.contains("{query}") || resolvedUrl.contains(":query")) {
+            val expanded = resolvedUrl
+                .replace("{query}", encodedQuery)
+                .replace(":query", encodedQuery)
+            target.add("GET" to expanded)
+            return
+        }
+        val baseWithoutQuery = resolvedUrl.substringBefore('?')
+        val queryJoiner = if ('?' in resolvedUrl) {
+            if (resolvedUrl.endsWith("?") || resolvedUrl.endsWith("&")) "" else "&"
+        } else {
+            "?"
+        }
+        target.add("GET" to "$resolvedUrl${queryJoiner}q=$encodedQuery&query=$encodedQuery&text=$encodedQuery")
+        target.add("GET" to "$baseWithoutQuery/$encodedQuery")
+        target.add("POST" to baseWithoutQuery)
     }
 
     /**
@@ -524,7 +709,8 @@ object SmartSearchExtensionHelper {
         apiPrefix: String,
         discoveredExtensionId: String,
         customEndpoint: String,
-        query: String
+        query: String,
+        extraDiscoveredEndpoints: List<String> = emptyList()
     ): List<Pair<String, String>> {
         val sanitizedBase = baseUrl.trimEnd('/')
         val cleanPrefix = apiPrefix.trimEnd('/')
@@ -533,15 +719,16 @@ object SmartSearchExtensionHelper {
 
         val trimmedCustom = customEndpoint.trim()
         if (trimmedCustom.isNotEmpty()) {
-            val resolvedUrl = when {
-                trimmedCustom.startsWith("http://", ignoreCase = true) ||
-                    trimmedCustom.startsWith("https://", ignoreCase = true) -> trimmedCustom.trimEnd('/')
-                trimmedCustom.startsWith(cleanPrefix) -> "$sanitizedBase${trimmedCustom.trimEnd('/')}"
-                trimmedCustom.startsWith("/") -> "$sanitizedBase$cleanPrefix${trimmedCustom.trimEnd('/')}"
-                else -> "$sanitizedBase$cleanPrefix/${trimmedCustom.trimEnd('/')}"
+            val resolvedUrl = resolveEndpointUrl(sanitizedBase, cleanPrefix, trimmedCustom)
+            appendEndpointCandidates(result, resolvedUrl, encodedQuery)
+        }
+
+        for (extra in extraDiscoveredEndpoints) {
+            val trimmed = extra.trim()
+            if (trimmed.isNotEmpty()) {
+                val resolvedUrl = resolveEndpointUrl(sanitizedBase, cleanPrefix, trimmed)
+                appendEndpointCandidates(result, resolvedUrl, encodedQuery)
             }
-            result.add("GET" to "$resolvedUrl?q=$encodedQuery&query=$encodedQuery")
-            result.add("POST" to resolvedUrl)
         }
 
         val extIds = buildList {
@@ -556,16 +743,28 @@ object SmartSearchExtensionHelper {
             val encodedId = URLEncoder.encode(extId, "UTF-8").replace("+", "%20")
             val baseExt = "$sanitizedBase$cleanPrefix/extension/$encodedId"
             result.add("GET" to "$baseExt/search?q=$encodedQuery&query=$encodedQuery")
+            result.add("GET" to "$baseExt/search/$encodedQuery")
             result.add("POST" to "$baseExt/search")
             result.add("GET" to "$baseExt?q=$encodedQuery&query=$encodedQuery")
+            result.add("GET" to "$baseExt/$encodedQuery")
             result.add("POST" to baseExt)
             result.add("GET" to "$baseExt/query?q=$encodedQuery&query=$encodedQuery")
+            result.add("GET" to "$baseExt/query/$encodedQuery")
             result.add("POST" to "$baseExt/query")
         }
 
-        val semanticBase = "$sanitizedBase$cleanPrefix/extension/semantic-search"
-        result.add("GET" to "$semanticBase/search?q=$encodedQuery&query=$encodedQuery")
-        result.add("POST" to "$semanticBase/search")
+        // Unscoped extension routes (when extension.RESTApi mounts directly under /extension/<route>)
+        for (shortRoute in UNSCOPED_EXTENSION_ROUTES) {
+            val directBase = "$sanitizedBase$cleanPrefix/extension/$shortRoute"
+            result.add("GET" to "$directBase?q=$encodedQuery&query=$encodedQuery")
+            result.add("GET" to "$directBase/$encodedQuery")
+            result.add("POST" to directBase)
+            if (shortRoute != "search") {
+                result.add("GET" to "$directBase/search?q=$encodedQuery&query=$encodedQuery")
+                result.add("GET" to "$directBase/search/$encodedQuery")
+                result.add("POST" to "$directBase/search")
+            }
+        }
 
         return result.toList()
     }

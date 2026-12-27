@@ -584,8 +584,12 @@
     <string name="smart_search_recheck_cd">Повторно перевірити наявність розширення Smart Search</string>
     <string name="smart_search_mode_chip">Розумний пошук</string>
     <string name="standard_search_mode_chip">Звичайний</string>
+    <string name="smart_search_toggle_enable">Увімкнути розумний пошук</string>
+    <string name="smart_search_toggle_disable">Перейти до звичайного пошуку</string>
     <string name="smart_search_placeholder">Опишіть, що ви шукаєте…</string>
     <string name="smart_search_unavailable_error">Розширення Smart Search не встановлено або не активовано на сервері.</string>
+    <string name="smart_search_endpoint_unavailable">Кінцева точка Smart Search недоступна на цьому сервері. Скористайтеся звичайним пошуком або перевірте логи розширення.</string>
+    <string name="smart_search_fallback_notice">Кінцева точка Smart Search недоступна — показано результати звичайного пошуку</string>
 
     <!-- Розширення XMP-редактор метаданих -->
     <string name="xmp_editor_title">Редактор XMP-метаданих</string>
