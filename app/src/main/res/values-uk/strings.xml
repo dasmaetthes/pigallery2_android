@@ -573,24 +573,6 @@
     <string name="tv_video_seek_forward_badge">+10с</string>
     <string name="tv_video_restart_badge">0:00</string>
 
-    <!-- Розширення Smart Search -->
-    <string name="smart_search_title">Розумний пошук</string>
-    <string name="smart_search_desc">Шукайте фотографії природною мовою за допомогою розширення PiGallery2 Smart Search.</string>
-    <string name="smart_search_missing_extension_hint">Відсутнє розширення: встановіть pigallery2-smart-search-extension на сервері PiGallery2, щоб увімкнути цю функцію.</string>
-    <string name="smart_search_admin_required_hint">Потрібні права адміністратора: Smart Search доступний на цьому сервері лише адміністраторам.</string>
-    <string name="smart_search_permission_denied_hint">Недостатньо прав: вашому обліковому запису заборонено використовувати Smart Search на цьому сервері.</string>
-    <string name="smart_search_checking">Перевірка наявності розширення Smart Search…</string>
-    <string name="smart_search_recheck">Перевірити</string>
-    <string name="smart_search_recheck_cd">Повторно перевірити наявність розширення Smart Search</string>
-    <string name="smart_search_mode_chip">Розумний пошук</string>
-    <string name="standard_search_mode_chip">Звичайний</string>
-    <string name="smart_search_toggle_enable">Увімкнути розумний пошук</string>
-    <string name="smart_search_toggle_disable">Перейти до звичайного пошуку</string>
-    <string name="smart_search_placeholder">Опишіть, що ви шукаєте…</string>
-    <string name="smart_search_unavailable_error">Розширення Smart Search не встановлено або не активовано на сервері.</string>
-    <string name="smart_search_endpoint_unavailable">Кінцева точка Smart Search недоступна на цьому сервері. Скористайтеся звичайним пошуком або перевірте логи розширення.</string>
-    <string name="smart_search_fallback_notice">Кінцева точка Smart Search недоступна — показано результати звичайного пошуку</string>
-
     <!-- Розширення XMP-редактор метаданих -->
     <string name="xmp_editor_title">Редактор XMP-метаданих</string>
     <string name="xmp_editor_desc">Редагуйте теги, рейтинги, області облич і перевіряйте розпізнані обличчя через PiGallery2XMPEditor.</string>

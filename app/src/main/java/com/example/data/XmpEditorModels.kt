@@ -88,7 +88,8 @@ data class XmpSaveResult(
     val tags: List<String> = emptyList(),
     val rating: Int = 0,
     val faces: XmpPhotoFaces? = null,
-    val reloadGalleryAfterSave: Boolean = false
+    val reloadGalleryAfterSave: Boolean = false,
+    val error: String? = null
 )
 
 data class XmpTaxonomy(
@@ -187,7 +188,8 @@ data class XmpFaceDecision(
 data class XmpFaceDecisionResult(
     val confirmed: Int = 0,
     val dismissed: Int = 0,
-    val failed: Int = 0
+    val failed: Int = 0,
+    val error: String? = null
 )
 
 data class XmpRestoreDismissedResult(
@@ -468,7 +470,8 @@ object XmpEditorHelper {
 
     fun parsePhotoFaces(map: Map<*, *>?): XmpPhotoFaces {
         if (map == null) return XmpPhotoFaces()
-        val regions = (map["regions"] as? List<*>)?.mapNotNull { item ->
+        val effectiveMap = (map["faces"] as? Map<*, *>) ?: map
+        val regions = (effectiveMap["regions"] as? List<*>)?.mapNotNull { item ->
             val rm = item as? Map<*, *> ?: return@mapNotNull null
             val x = (rm["x"] as? Number)?.toFloat()?.takeIf { it.isFinite() } ?: return@mapNotNull null
             val y = (rm["y"] as? Number)?.toFloat()?.takeIf { it.isFinite() } ?: return@mapNotNull null
@@ -485,14 +488,14 @@ object XmpEditorHelper {
             )
         } ?: emptyList()
 
-        val suggestions = (map["suggestions"] as? List<*>)?.mapNotNull { item ->
+        val suggestions = (effectiveMap["suggestions"] as? List<*>)?.mapNotNull { item ->
             parseFaceSuggestion(item as? Map<*, *>)
-        } ?: emptyList()
+        }?.distinctBy { it.id } ?: emptyList()
 
         return XmpPhotoFaces(
-            enabled = (map["enabled"] as? Boolean) ?: false,
-            status = map["status"]?.toString().orEmpty().ifBlank { "disabled" },
-            problem = map["problem"]?.toString()?.takeIf { it.isNotBlank() },
+            enabled = (effectiveMap["enabled"] as? Boolean) ?: false,
+            status = effectiveMap["status"]?.toString().orEmpty().ifBlank { "disabled" },
+            problem = effectiveMap["problem"]?.toString()?.takeIf { it.isNotBlank() },
             regions = regions,
             suggestions = suggestions
         )
@@ -534,8 +537,11 @@ object XmpEditorHelper {
     fun parsePhotoMetadata(relativePath: String, map: Map<*, *>): XmpPhotoMetadata {
         val tags = (map["tags"] as? List<*>)?.mapNotNull { it?.toString()?.takeIf { s -> s.isNotBlank() } } ?: emptyList()
         val folderTags = (map["folderTags"] as? List<*>)?.mapNotNull { it?.toString()?.takeIf { s -> s.isNotBlank() } } ?: emptyList()
+        val resolvedPath = PiGalleryApi.cleanServerPath(
+            map["relativePath"]?.toString()?.takeIf { it.isNotBlank() } ?: relativePath
+        )
         return XmpPhotoMetadata(
-            relativePath = relativePath,
+            relativePath = resolvedPath,
             delimiter = map["delimiter"]?.toString()?.takeIf { it.isNotEmpty() } ?: "|",
             mediaType = map["mediaType"]?.toString().orEmpty().ifBlank { "photo" },
             originalPath = map["originalPath"]?.toString().orEmpty(),
@@ -569,18 +575,36 @@ object XmpEditorHelper {
 
     fun parseKnownPeople(rawList: Any?): List<XmpKnownPerson> {
         val list = rawList as? List<*> ?: return emptyList()
-        return list.mapNotNull { item ->
-            val m = item as? Map<*, *> ?: return@mapNotNull null
-            val name = m["name"]?.toString()?.trim().orEmpty()
-            if (name.isEmpty()) return@mapNotNull null
-            XmpKnownPerson(name = name, count = (m["count"] as? Number)?.toInt() ?: 0)
+        val deduped = linkedMapOf<String, XmpKnownPerson>()
+        list.forEach { item ->
+            val person = when (item) {
+                is String -> {
+                    val name = item.trim()
+                    if (name.isEmpty()) null else XmpKnownPerson(name = name, count = 0)
+                }
+                is Map<*, *> -> {
+                    val name = item["name"]?.toString()?.trim().orEmpty()
+                    if (name.isEmpty()) null else XmpKnownPerson(
+                        name = name,
+                        count = ((item["count"] as? Number)?.toInt() ?: 0).coerceAtLeast(0)
+                    )
+                }
+                else -> null
+            } ?: return@forEach
+            val key = person.name.lowercase()
+            val prev = deduped[key]
+            if (prev == null || person.count > prev.count) {
+                deduped[key] = person
+            }
         }
+        return deduped.values.toList()
     }
 
     fun parseFaceReviewItem(map: Map<*, *>?): XmpFaceReviewItem? {
         if (map == null) return null
         val id = map["id"]?.toString()?.takeIf { it.isNotBlank() } ?: return null
-        val relPath = map["relativePath"]?.toString()?.takeIf { it.isNotBlank() } ?: return null
+        val rawPath = map["relativePath"]?.toString()?.takeIf { it.isNotBlank() } ?: return null
+        val relPath = PiGalleryApi.cleanServerPath(rawPath).ifEmpty { rawPath.trim() }
         val x = (map["x"] as? Number)?.toFloat()?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f
         val y = (map["y"] as? Number)?.toFloat()?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f
         val w = (map["w"] as? Number)?.toFloat()?.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.001f, 1f) ?: 0.2f
@@ -606,7 +630,8 @@ object XmpEditorHelper {
         val people = (map["people"] as? List<*>)?.mapNotNull { entry ->
             val pm = entry as? Map<*, *> ?: return@mapNotNull null
             val name = pm["name"]?.toString()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val items = (pm["items"] as? List<*>)?.mapNotNull { parseFaceReviewItem(it as? Map<*, *>) } ?: emptyList()
+            val items = (pm["items"] as? List<*>)?.mapNotNull { parseFaceReviewItem(it as? Map<*, *>) }
+                ?.distinctBy { it.id } ?: emptyList()
             XmpFaceReviewPersonGroup(
                 name = name,
                 pendingCount = (pm["pendingCount"] as? Number)?.toInt() ?: items.size,
@@ -618,7 +643,8 @@ object XmpEditorHelper {
 
         val unknownClusters = (map["unknownClusters"] as? List<*>)?.mapIndexedNotNull { idx, entry ->
             val cm = entry as? Map<*, *> ?: return@mapIndexedNotNull null
-            val items = (cm["items"] as? List<*>)?.mapNotNull { parseFaceReviewItem(it as? Map<*, *>) } ?: emptyList()
+            val items = (cm["items"] as? List<*>)?.mapNotNull { parseFaceReviewItem(it as? Map<*, *>) }
+                ?.distinctBy { it.id } ?: emptyList()
             if (items.isEmpty()) return@mapIndexedNotNull null
             XmpFaceReviewCluster(
                 clusterId = (cm["clusterId"] as? Number)?.toInt() ?: (idx + 1),
@@ -629,7 +655,15 @@ object XmpEditorHelper {
 
         val unknownSingles = (map["unknownSingles"] as? List<*>)?.mapNotNull {
             parseFaceReviewItem(it as? Map<*, *>)
-        } ?: emptyList()
+        }?.distinctBy { it.id } ?: emptyList()
+
+        val totalMatchedPending = (map["totalMatchedPending"] as? Number)?.toInt() ?: people.sumOf { it.pendingCount }
+        val totalUnknownPending = (map["totalUnknownPending"] as? Number)?.toInt()
+            ?: (unknownClusters.sumOf { it.count } + unknownSingles.size)
+        val loadedUnknownPending = (map["loadedUnknownPending"] as? Number)?.toInt()
+            ?: (unknownClusters.sumOf { it.items.size } + unknownSingles.size)
+        val totalPending = (map["totalPending"] as? Number)?.toInt()
+            ?: (totalMatchedPending + totalUnknownPending)
 
         return XmpFaceReviewOverview(
             enabled = (map["enabled"] as? Boolean) ?: false,
@@ -640,12 +674,10 @@ object XmpEditorHelper {
             confirmedFaces = (statsMap?.get("confirmedFaces") as? Number)?.toInt() ?: 0,
             pendingFaces = (statsMap?.get("pendingFaces") as? Number)?.toInt() ?: 0,
             dismissedFaces = (statsMap?.get("dismissedFaces") as? Number)?.toInt() ?: 0,
-            totalPending = (map["totalPending"] as? Number)?.toInt() ?: 0,
-            totalMatchedPending = (map["totalMatchedPending"] as? Number)?.toInt() ?: people.sumOf { it.pendingCount },
-            totalUnknownPending = (map["totalUnknownPending"] as? Number)?.toInt()
-                ?: (unknownClusters.sumOf { it.count } + unknownSingles.size),
-            loadedUnknownPending = (map["loadedUnknownPending"] as? Number)?.toInt()
-                ?: (unknownClusters.sumOf { it.items.size } + unknownSingles.size),
+            totalPending = totalPending.coerceAtLeast(0),
+            totalMatchedPending = totalMatchedPending.coerceAtLeast(0),
+            totalUnknownPending = totalUnknownPending.coerceAtLeast(0),
+            loadedUnknownPending = loadedUnknownPending.coerceAtLeast(0),
             people = people,
             unknownClusters = unknownClusters,
             unknownSingles = unknownSingles,

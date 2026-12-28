@@ -6,8 +6,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -30,6 +33,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -48,6 +52,8 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.*
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.max
@@ -77,13 +83,16 @@ fun XmpMetadataEditorDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val cookies = remember { viewModel.getCookiesHeader() }
     val relativePath = remember(media) { viewModel.getXmpRelativePath(media) }
     val isVideo = media.isVideo
     val lastFivePref by viewModel.xmpEditorLastFiveTags.collectAsState()
     val faceRecCapEnabled by viewModel.isXmpEditorFaceRecognitionEnabled.collectAsState()
+    val mediaReloadVersions by viewModel.mediaReloadVersions.collectAsState()
+    val reloadVersion = mediaReloadVersions[relativePath] ?: 0L
 
+    var loadAttempt by remember { mutableIntStateOf(0) }
     var isLoading by remember { mutableStateOf(true) }
+    val cookies = remember(loadAttempt, isLoading) { viewModel.getCookiesHeader() }
     var loadError by remember { mutableStateOf<String?>(null) }
     var isSaving by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf<String?>(null) }
@@ -121,46 +130,63 @@ fun XmpMetadataEditorDialog(
     var zoomScale by remember { mutableStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
 
-    val hasFaceChanges = remember(regions, initialRegions, dismissedSuggestionIds) {
-        regions != initialRegions || dismissedSuggestionIds.isNotEmpty()
+    val hasPendingFaceInput = remember(selectedFace, facePersonInput, regions) {
+        val clean = facePersonInput.trim()
+        if (clean.isEmpty()) {
+            false
+        } else {
+            when (val target = selectedFace) {
+                is SelectedFaceTarget.Draft -> true
+                is SelectedFaceTarget.Suggestion -> true
+                is SelectedFaceTarget.Region -> regions.getOrNull(target.index)?.name?.trim() != clean
+                null -> false
+            }
+        }
     }
-    val hasChanges = remember(currentTags, initialTags, rating, initialRating, hasFaceChanges) {
-        currentTags != initialTags || rating != initialRating || hasFaceChanges
+    val hasFaceChanges = remember(regions, initialRegions, dismissedSuggestionIds, hasPendingFaceInput) {
+        val normalizedCurrent = regions.map { it.copy(unsaved = false) }
+        val normalizedInitial = initialRegions.map { it.copy(unsaved = false) }
+        normalizedCurrent != normalizedInitial || dismissedSuggestionIds.isNotEmpty() || hasPendingFaceInput
+    }
+    val hasChanges = remember(currentTags, initialTags, rating, initialRating, hasFaceChanges, tagInput) {
+        currentTags != initialTags || rating != initialRating || hasFaceChanges || tagInput.isNotBlank()
     }
 
     val lastFive = remember(lastFivePref, taxonomy.lastFive) {
         XmpEditorHelper.mergeLastFive(lastFivePref, taxonomy.lastFive)
     }
 
-    LaunchedEffect(relativePath) {
+    LaunchedEffect(relativePath, loadAttempt) {
         isLoading = true
         loadError = null
-        val photoResult = viewModel.loadXmpPhotoMetadata(relativePath)
-        photoResult.onSuccess { meta ->
-            delimiter = meta.delimiter
-            folderTags = meta.folderTags
-            initialTags = meta.tags
-            currentTags = meta.tags
-            initialRating = meta.rating
-            rating = meta.rating
-            facesEnabled = meta.faces.enabled || faceRecCapEnabled
-            faceProblem = meta.faces.problem
-            initialRegions = meta.faces.regions
-            regions = meta.faces.regions
-            suggestions = meta.faces.suggestions
-            dismissedSuggestionIds = emptySet()
-            newlyAddedTags = emptySet()
-            isLoading = false
-        }.onFailure { err ->
-            loadError = err.localizedMessage ?: err.message ?: "Failed to load metadata"
-            isLoading = false
-        }
-
-        launch {
-            viewModel.loadXmpTaxonomy().onSuccess { taxonomy = it }
-        }
-        launch {
-            viewModel.loadXmpKnownPeople().onSuccess { knownPeople = it }
+        coroutineScope {
+            val photoDeferred = async { viewModel.loadXmpPhotoMetadata(relativePath) }
+            launch {
+                viewModel.loadXmpTaxonomy().onSuccess { taxonomy = it }
+            }
+            launch {
+                viewModel.loadXmpKnownPeople().onSuccess { knownPeople = it }
+            }
+            val photoResult = photoDeferred.await()
+            photoResult.onSuccess { meta ->
+                delimiter = meta.delimiter
+                folderTags = meta.folderTags
+                initialTags = meta.tags
+                currentTags = meta.tags
+                initialRating = meta.rating
+                rating = meta.rating
+                facesEnabled = meta.faces.enabled || faceRecCapEnabled
+                faceProblem = meta.faces.problem
+                initialRegions = meta.faces.regions
+                regions = meta.faces.regions
+                suggestions = meta.faces.suggestions
+                dismissedSuggestionIds = emptySet()
+                newlyAddedTags = emptySet()
+                isLoading = false
+            }.onFailure { err ->
+                loadError = err.localizedMessage ?: err.message ?: "Failed to load metadata"
+                isLoading = false
+            }
         }
     }
 
@@ -192,20 +218,94 @@ fun XmpMetadataEditorDialog(
 
     fun performSave() {
         if (isSaving) return
+        // Commit any pending typed tag or face name so edits are never silently dropped on Save
+        var effectiveTags = currentTags
+        var effectiveNewlyAdded = newlyAddedTags
+        val pendingTag = XmpEditorHelper.normalizeTag(tagInput, delimiter)
+        if (pendingTag.isNotEmpty() && !effectiveTags.any { it.equals(pendingTag, ignoreCase = true) }) {
+            effectiveTags = effectiveTags + pendingTag
+            if (!initialTags.any { it.equals(pendingTag, ignoreCase = true) }) {
+                effectiveNewlyAdded = effectiveNewlyAdded + pendingTag
+            }
+            currentTags = effectiveTags
+            newlyAddedTags = effectiveNewlyAdded
+            tagInput = ""
+        }
+
+        var effectiveRegions = regions
+        var effectiveFaceChanges = hasFaceChanges
+        val pendingFaceName = facePersonInput.trim()
+        if (pendingFaceName.isNotEmpty() && selectedFace != null) {
+            when (val target = selectedFace) {
+                is SelectedFaceTarget.Region -> {
+                    val cur = effectiveRegions.getOrNull(target.index)
+                    if (cur != null && cur.name.trim() != pendingFaceName) {
+                        effectiveRegions = effectiveRegions.toMutableList().apply {
+                            set(target.index, cur.copy(name = pendingFaceName, unsaved = true))
+                        }
+                        regions = effectiveRegions
+                        effectiveFaceChanges = true
+                    }
+                }
+                is SelectedFaceTarget.Suggestion -> {
+                    val sug = suggestions.firstOrNull { it.id == target.id }
+                    if (sug != null) {
+                        val added = XmpFaceRegion(
+                            name = pendingFaceName,
+                            x = sug.x,
+                            y = sug.y,
+                            w = sug.w,
+                            h = sug.h,
+                            unsaved = true
+                        )
+                        effectiveRegions = effectiveRegions + added
+                        regions = effectiveRegions
+                        suggestions = suggestions.filterNot {
+                            it.id == sug.id || XmpEditorHelper.isSameFaceBox(it.x, it.y, it.w, it.h, sug.x, sug.y, sug.w, sug.h)
+                        }
+                        selectedFace = SelectedFaceTarget.Region(effectiveRegions.lastIndex)
+                        effectiveFaceChanges = true
+                    }
+                }
+                is SelectedFaceTarget.Draft -> {
+                    val added = XmpFaceRegion(
+                        name = pendingFaceName,
+                        x = target.x,
+                        y = target.y,
+                        w = target.w,
+                        h = target.h,
+                        unsaved = true
+                    )
+                    effectiveRegions = effectiveRegions + added
+                    regions = effectiveRegions
+                    suggestions = suggestions.filterNot {
+                        XmpEditorHelper.isSameFaceBox(it.x, it.y, it.w, it.h, target.x, target.y, target.w, target.h)
+                    }
+                    selectedFace = SelectedFaceTarget.Region(effectiveRegions.lastIndex)
+                    effectiveFaceChanges = true
+                }
+                null -> Unit
+            }
+        }
+
+        showUnsavedGuard = false
         isSaving = true
         saveError = null
         scope.launch {
             val result = viewModel.saveXmpPhotoMetadata(
                 relativePath = relativePath,
-                tags = currentTags,
-                newlyAdded = newlyAddedTags.toList(),
+                tags = effectiveTags,
+                newlyAdded = effectiveNewlyAdded.toList(),
                 rating = rating,
-                faces = if (hasFaceChanges) regions.map { it.copy(unsaved = false) } else null,
+                faces = if (effectiveFaceChanges) effectiveRegions.map { it.copy(unsaved = false) } else null,
                 dismissFaceIds = dismissedSuggestionIds.toList().takeIf { it.isNotEmpty() }
             )
             isSaving = false
             result.onSuccess {
-                Toast.makeText(context, context.getString(R.string.xmp_saved_success), Toast.LENGTH_SHORT).show()
+                val successMsg = context.getString(R.string.xmp_saved_success)
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    Toast.makeText(context, successMsg, Toast.LENGTH_SHORT).show()
+                }
                 onSaved()
                 onDismiss()
             }.onFailure { err ->
@@ -274,7 +374,7 @@ fun XmpMetadataEditorDialog(
                 .fillMaxSize()
                 .testTag("xmp_metadata_editor_dialog"),
             containerColor = MaterialTheme.colorScheme.surface,
-            contentWindowInsets = WindowInsets.systemBars,
+            contentWindowInsets = WindowInsets(0),
             topBar = {
                 Column {
                     TopAppBar(
@@ -300,6 +400,9 @@ fun XmpMetadataEditorDialog(
                         },
                         colors = TopAppBarDefaults.topAppBarColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        ),
+                        windowInsets = TopAppBarDefaults.windowInsets.union(
+                            WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)
                         )
                     )
                     HorizontalDivider(
@@ -452,12 +555,23 @@ fun XmpMetadataEditorDialog(
                                 Text(
                                     text = loadError ?: "",
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.error
+                                    color = MaterialTheme.colorScheme.error,
+                                    textAlign = TextAlign.Center
                                 )
+                                Spacer(modifier = Modifier.height(14.dp))
+                                OutlinedButton(
+                                    onClick = { loadAttempt++ },
+                                    modifier = Modifier.testTag("xmp_editor_retry_button")
+                                ) {
+                                    Text(stringResource(R.string.retry))
+                                }
                             }
                         }
 
                         else -> {
+                            val compactScrollState = rememberScrollState()
+                            val widePreviewScrollState = rememberScrollState()
+                            val wideEditScrollState = rememberScrollState()
                             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                                 val isWide = maxWidth >= 680.dp && !isVideo
                                 val isZoomedIn = zoomScale > 1.05f
@@ -483,6 +597,8 @@ fun XmpMetadataEditorDialog(
                                         previewUrl = previewUrl,
                                         previewCacheKey = previewCacheKey,
                                         placeholderCacheKey = placeholderCacheKey,
+                                        reloadVersion = reloadVersion,
+                                        isCompactLayout = !isWide,
                                         cookies = cookies,
                                         mediaName = media.name,
                                         isVideo = isVideo,
@@ -513,12 +629,27 @@ fun XmpMetadataEditorDialog(
                                             }
                                         },
                                         onRescanFaces = {
-                                            if (!isRescanningFaces) {
+                                            if (!isRescanningFaces && !isSaving) {
                                                 isRescanningFaces = true
+                                                saveError = null
+                                                val snapshotRegions = regions
                                                 scope.launch {
-                                                    viewModel.rescanXmpPhotoFaces(relativePath, regions)
+                                                    viewModel.rescanXmpPhotoFaces(relativePath, snapshotRegions)
                                                         .onSuccess { res ->
-                                                            suggestions = res.suggestions
+                                                            val filteredSuggestions = res.suggestions.filterNot { sug ->
+                                                                dismissedSuggestionIds.contains(sug.id) ||
+                                                                    regions.any { r ->
+                                                                        XmpEditorHelper.isSameFaceBox(r.x, r.y, r.w, r.h, sug.x, sug.y, sug.w, sug.h)
+                                                                    }
+                                                            }
+                                                            suggestions = filteredSuggestions
+                                                            val curSelected = selectedFace
+                                                            if (curSelected is SelectedFaceTarget.Suggestion &&
+                                                                filteredSuggestions.none { it.id == curSelected.id }
+                                                            ) {
+                                                                selectedFace = null
+                                                                facePersonInput = ""
+                                                            }
                                                             faceProblem = res.problem
                                                             facesEnabled = res.enabled || facesEnabled
                                                         }
@@ -689,20 +820,21 @@ fun XmpMetadataEditorDialog(
                                             Modifier
                                                 .weight(1.1f)
                                                 .fillMaxHeight()
-                                                .verticalScroll(rememberScrollState())
+                                                .verticalScroll(widePreviewScrollState)
                                         )
                                         editPane(
                                             Modifier
                                                 .weight(1f)
                                                 .fillMaxHeight()
-                                                .verticalScroll(rememberScrollState())
+                                                .verticalScroll(wideEditScrollState)
                                         )
                                     }
                                 } else {
                                     Column(
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .verticalScroll(rememberScrollState())
+                                            .verticalScroll(compactScrollState)
+                                            .testTag("xmp_editor_scroll_container")
                                             .padding(horizontal = 12.dp, vertical = 10.dp),
                                         verticalArrangement = Arrangement.spacedBy(14.dp)
                                     ) {
@@ -735,6 +867,8 @@ private fun XmpPhotoPreviewPane(
     previewUrl: String,
     previewCacheKey: String,
     placeholderCacheKey: String?,
+    reloadVersion: Long,
+    isCompactLayout: Boolean,
     cookies: String,
     mediaName: String,
     isVideo: Boolean,
@@ -765,17 +899,16 @@ private fun XmpPhotoPreviewPane(
     modifier: Modifier = Modifier
 ) {
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
-    var intrinsicSize by remember { mutableStateOf<Size?>(null) }
+    var intrinsicSize by remember(previewUrl, reloadVersion) { mutableStateOf<Size?>(null) }
     var dragStartPx by remember { mutableStateOf<Offset?>(null) }
     var dragCurrentPx by remember { mutableStateOf<Offset?>(null) }
-    var adjustMode by remember { mutableStateOf<String?>(null) }
-    var adjustOriginBox by remember { mutableStateOf<XmpNormalizedFaceBox?>(null) }
-    var adjustTotalDeltaPx by remember { mutableStateOf(Offset.Zero) }
+    val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f) }
     val request = rememberAuthenticatedImageRequest(
         url = previewUrl,
         cookies = cookies,
         cacheKey = previewCacheKey,
-        placeholderMemoryCacheKey = placeholderCacheKey
+        placeholderMemoryCacheKey = placeholderCacheKey,
+        reloadVersion = reloadVersion
     )
     val primaryColor = MaterialTheme.colorScheme.primary
     val onPrimaryColor = MaterialTheme.colorScheme.onPrimary
@@ -801,6 +934,9 @@ private fun XmpPhotoPreviewPane(
     val currentPanOffset by rememberUpdatedState(panOffset)
     val currentShowFaceBoxes by rememberUpdatedState(showFaceBoxes)
     val currentAdjustableBox by rememberUpdatedState(adjustableBox)
+    val currentRegions by rememberUpdatedState(regions)
+    val currentSuggestions by rememberUpdatedState(suggestions)
+    val currentOnSelectFace by rememberUpdatedState(onSelectFace)
     val currentOnPanOffsetChange by rememberUpdatedState(onPanOffsetChange)
     val currentOnDrawDraftFace by rememberUpdatedState(onDrawDraftFace)
     val currentOnAdjustSelectedFaceBox by rememberUpdatedState(onAdjustSelectedFaceBox)
@@ -852,27 +988,66 @@ private fun XmpPhotoPreviewPane(
                 val currentFitMetrics by rememberUpdatedState(fitMetrics)
                 val currentCw by rememberUpdatedState(cw)
                 val currentCh by rememberUpdatedState(ch)
+                val density = androidx.compose.ui.platform.LocalDensity.current
+                val maxBadgeTextWidth = remember(fitMetrics, density) {
+                    val dw = fitMetrics?.get(0) ?: 0f
+                    val padH = with(density) { 6.dp.toPx() }
+                    ((dw - padH * 2f).roundToInt()).coerceAtLeast(1)
+                }
+                val measuredRegionLabels = remember(regions, maxBadgeTextWidth, faceBadgeTextStyle) {
+                    regions.map { r ->
+                        if (r.name.isBlank()) {
+                            null
+                        } else {
+                            textMeasurer.measure(
+                                text = r.name,
+                                style = faceBadgeTextStyle,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                constraints = Constraints(maxWidth = maxBadgeTextWidth)
+                            )
+                        }
+                    }
+                }
+                val measuredSuggestionLabels = remember(suggestions, maxBadgeTextWidth, faceBadgeTextStyle) {
+                    suggestions.associate { s ->
+                        s.id to s.suggestedName?.takeIf { it.isNotBlank() }?.let { label ->
+                            textMeasurer.measure(
+                                text = label,
+                                style = faceBadgeTextStyle,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                constraints = Constraints(maxWidth = maxBadgeTextWidth)
+                            )
+                        }
+                    }
+                }
 
-                // Photo viewport with zoom & interactive face boxes
+                // Photo viewport with zoom & interactive face boxes.
+                // Gesture modifiers live on the image layer only (never ancestors of overlay buttons),
+                // and yield immediately to the parent verticalScroll whenever no draw/adjust/zoom-pan is active.
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 210.dp, max = 300.dp)
+                        .heightIn(min = 180.dp, max = if (isCompactLayout) 248.dp else 300.dp)
                         .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                         .clipToBounds()
                         .onSizeChanged { containerSize = it }
-                        .pointerInput(Unit) {
-                            val cornerHitPx = 26.dp.toPx()
-                            val boxPadPx = 6.dp.toPx()
-                            detectDragGestures(
-                                onDragStart = { start ->
-                                    adjustMode = null
-                                    adjustOriginBox = null
-                                    adjustTotalDeltaPx = Offset.Zero
-                                    if (currentIsAddFaceMode) {
-                                        dragStartPx = start
-                                        dragCurrentPx = start
-                                    } else if (currentShowFaceBoxes && currentAdjustableBox != null && currentFitMetrics != null) {
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("xmp_photo_preview_surface")
+                            .pointerInput(Unit) {
+                                val cornerHitPx = 26.dp.toPx()
+                                val boxPadPx = 6.dp.toPx()
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val start = down.position
+                                    var activeAdjustMode: String? = null
+                                    var originBox: XmpNormalizedFaceBox? = null
+                                    val shouldDrawNew = currentIsAddFaceMode
+                                    if (!shouldDrawNew && currentShowFaceBoxes && currentAdjustableBox != null && currentFitMetrics != null) {
                                         val fm = currentFitMetrics!!
                                         val box = currentAdjustableBox!!
                                         val dw = fm[0]
@@ -901,42 +1076,46 @@ private fun XmpPhotoPreviewPane(
                                             kotlin.math.hypot((ux - pt.x).toDouble(), (uy - pt.y).toDouble()) <= hitR
                                         }?.first
                                         if (hitCorner != null) {
-                                            adjustMode = hitCorner
-                                            adjustOriginBox = box
+                                            activeAdjustMode = hitCorner
+                                            originBox = box
                                         } else {
                                             val pad = boxPadPx / z
                                             if (ux in (leftPx - pad)..(rightPx + pad) && uy in (topPx - pad)..(bottomPx + pad)) {
-                                                adjustMode = "move"
-                                                adjustOriginBox = box
+                                                activeAdjustMode = "move"
+                                                originBox = box
                                             }
                                         }
                                     }
-                                },
-                                onDrag = { change, dragAmount ->
-                                    val activeAdjustMode = adjustMode
-                                    val origin = adjustOriginBox
-                                    val fm = currentFitMetrics
-                                    if (currentIsAddFaceMode) {
+                                    val shouldPanZoom = !shouldDrawNew && activeAdjustMode == null && currentZoomScale > 1.01f
+                                    if (!shouldDrawNew && activeAdjustMode == null && !shouldPanZoom) {
+                                        // Do NOT consume touch events so parent verticalScroll works seamlessly!
+                                        return@awaitEachGesture
+                                    }
+
+                                    var overSlop = Offset.Zero
+                                    val dragStart = awaitTouchSlopOrCancellation(down.id) { change, over ->
                                         change.consume()
-                                        dragCurrentPx = (dragCurrentPx ?: change.position) + dragAmount
-                                    } else if (activeAdjustMode != null && origin != null && fm != null) {
-                                        change.consume()
-                                        adjustTotalDeltaPx += dragAmount
+                                        overSlop = over
+                                    } ?: return@awaitEachGesture
+
+                                    var totalDeltaPx = overSlop
+                                    if (shouldDrawNew) {
+                                        dragStartPx = start
+                                        dragCurrentPx = dragStart.position
+                                    } else if (activeAdjustMode != null && originBox != null && currentFitMetrics != null) {
+                                        val fm = currentFitMetrics!!
                                         val z = currentZoomScale.coerceAtLeast(1f)
-                                        val dxNorm = adjustTotalDeltaPx.x / (fm[0] * z)
-                                        val dyNorm = adjustTotalDeltaPx.y / (fm[1] * z)
                                         val adjusted = XmpEditorHelper.adjustFaceBox(
-                                            x = origin.x,
-                                            y = origin.y,
-                                            w = origin.w,
-                                            h = origin.h,
+                                            x = originBox.x,
+                                            y = originBox.y,
+                                            w = originBox.w,
+                                            h = originBox.h,
                                             mode = activeAdjustMode,
-                                            dxNorm = dxNorm,
-                                            dyNorm = dyNorm
+                                            dxNorm = totalDeltaPx.x / (fm[0] * z),
+                                            dyNorm = totalDeltaPx.y / (fm[1] * z)
                                         )
                                         currentOnAdjustSelectedFaceBox(adjusted)
-                                    } else if (currentZoomScale > 1f) {
-                                        change.consume()
+                                    } else if (shouldPanZoom) {
                                         val fm = currentFitMetrics
                                         val z = currentZoomScale.coerceAtLeast(1f)
                                         val dw = fm?.get(0) ?: currentCw
@@ -946,15 +1125,52 @@ private fun XmpPhotoPreviewPane(
                                         val cur = currentPanOffset
                                         currentOnPanOffsetChange(
                                             Offset(
-                                                x = (cur.x + dragAmount.x).coerceIn(-maxX, maxX),
-                                                y = (cur.y + dragAmount.y).coerceIn(-maxY, maxY)
+                                                x = (cur.x + overSlop.x).coerceIn(-maxX, maxX),
+                                                y = (cur.y + overSlop.y).coerceIn(-maxY, maxY)
                                             )
                                         )
                                     }
-                                },
-                                onDragEnd = {
-                                    val fm = currentFitMetrics
-                                    if (currentIsAddFaceMode && fm != null) {
+
+                                    val completed = drag(dragStart.id) { change ->
+                                        val dragAmount = change.positionChange()
+                                        if (dragAmount != Offset.Zero) {
+                                            change.consume()
+                                            if (shouldDrawNew) {
+                                                dragCurrentPx = change.position
+                                            } else if (activeAdjustMode != null && originBox != null && currentFitMetrics != null) {
+                                                totalDeltaPx += dragAmount
+                                                val fm = currentFitMetrics!!
+                                                val z = currentZoomScale.coerceAtLeast(1f)
+                                                val adjusted = XmpEditorHelper.adjustFaceBox(
+                                                    x = originBox.x,
+                                                    y = originBox.y,
+                                                    w = originBox.w,
+                                                    h = originBox.h,
+                                                    mode = activeAdjustMode,
+                                                    dxNorm = totalDeltaPx.x / (fm[0] * z),
+                                                    dyNorm = totalDeltaPx.y / (fm[1] * z)
+                                                )
+                                                currentOnAdjustSelectedFaceBox(adjusted)
+                                            } else if (shouldPanZoom) {
+                                                val fm = currentFitMetrics
+                                                val z = currentZoomScale.coerceAtLeast(1f)
+                                                val dw = fm?.get(0) ?: currentCw
+                                                val dh = fm?.get(1) ?: currentCh
+                                                val maxX = max(0f, (dw * z - currentCw) / 2f)
+                                                val maxY = max(0f, (dh * z - currentCh) / 2f)
+                                                val cur = currentPanOffset
+                                                currentOnPanOffsetChange(
+                                                    Offset(
+                                                        x = (cur.x + dragAmount.x).coerceIn(-maxX, maxX),
+                                                        y = (cur.y + dragAmount.y).coerceIn(-maxY, maxY)
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    if (completed && shouldDrawNew && currentFitMetrics != null) {
+                                        val fm = currentFitMetrics!!
                                         val s = dragStartPx
                                         val e = dragCurrentPx
                                         if (s != null && e != null) {
@@ -982,235 +1198,214 @@ private fun XmpPhotoPreviewPane(
                                     }
                                     dragStartPx = null
                                     dragCurrentPx = null
-                                    adjustMode = null
-                                    adjustOriginBox = null
-                                    adjustTotalDeltaPx = Offset.Zero
-                                },
-                                onDragCancel = {
-                                    dragStartPx = null
-                                    dragCurrentPx = null
-                                    adjustMode = null
-                                    adjustOriginBox = null
-                                    adjustTotalDeltaPx = Offset.Zero
                                 }
+                            }
+                            .pointerInput(Unit) {
+                                detectTapGestures { tap ->
+                                    val fm = currentFitMetrics
+                                    if (currentIsAddFaceMode || !currentShowFaceBoxes || fm == null) return@detectTapGestures
+                                    val dw = fm[0]
+                                    val dh = fm[1]
+                                    val ox = fm[2]
+                                    val oy = fm[3]
+                                    val cx = currentCw / 2f
+                                    val cy = currentCh / 2f
+                                    val z = currentZoomScale.coerceAtLeast(1f)
+                                    val unscaledX = ((tap.x - cx - currentPanOffset.x) / z) + cx
+                                    val unscaledY = ((tap.y - cy - currentPanOffset.y) / z) + cy
+                                    val nx = (unscaledX - ox) / dw
+                                    val ny = (unscaledY - oy) / dh
+                                    if (nx !in 0f..1f || ny !in 0f..1f) return@detectTapGestures
+
+                                    val hitRegionIdx = currentRegions.indexOfFirst { r ->
+                                        nx in (r.x - r.w / 2f)..(r.x + r.w / 2f) &&
+                                            ny in (r.y - r.h / 2f)..(r.y + r.h / 2f)
+                                    }
+                                    if (hitRegionIdx >= 0) {
+                                        currentOnSelectFace(SelectedFaceTarget.Region(hitRegionIdx))
+                                        return@detectTapGestures
+                                    }
+                                    val hitSug = currentSuggestions.firstOrNull { s ->
+                                        nx in (s.x - s.w / 2f)..(s.x + s.w / 2f) &&
+                                            ny in (s.y - s.h / 2f)..(s.y + s.h / 2f)
+                                    }
+                                    if (hitSug != null) {
+                                        currentOnSelectFace(SelectedFaceTarget.Suggestion(hitSug.id))
+                                    }
+                                }
+                            }
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    scaleX = zoomScale
+                                    scaleY = zoomScale
+                                    translationX = panOffset.x
+                                    translationY = panOffset.y
+                                }
+                        ) {
+                            AsyncImage(
+                                model = request,
+                                contentDescription = mediaName,
+                                contentScale = ContentScale.Fit,
+                                onSuccess = { state ->
+                                    val sz = state.painter.intrinsicSize
+                                    if (sz.width > 0f && sz.height > 0f) intrinsicSize = sz
+                                },
+                                modifier = Modifier.fillMaxSize()
                             )
-                        }
-                        .pointerInput(showFaceBoxes, regions, suggestions, fitMetrics, zoomScale, panOffset, isAddFaceMode) {
-                            detectTapGestures { tap ->
-                                if (isAddFaceMode || !showFaceBoxes || fitMetrics == null) return@detectTapGestures
+
+                            if (showFaceBoxes && fitMetrics != null) {
                                 val dw = fitMetrics[0]
                                 val dh = fitMetrics[1]
                                 val ox = fitMetrics[2]
                                 val oy = fitMetrics[3]
-                                val cx = cw / 2f
-                                val cy = ch / 2f
-                                val unscaledX = ((tap.x - cx - panOffset.x) / zoomScale) + cx
-                                val unscaledY = ((tap.y - cy - panOffset.y) / zoomScale) + cy
-                                val nx = (unscaledX - ox) / dw
-                                val ny = (unscaledY - oy) / dh
-                                if (nx !in 0f..1f || ny !in 0f..1f) return@detectTapGestures
-
-                                val hitRegionIdx = regions.indexOfFirst { r ->
-                                    nx in (r.x - r.w / 2f)..(r.x + r.w / 2f) &&
-                                        ny in (r.y - r.h / 2f)..(r.y + r.h / 2f)
-                                }
-                                if (hitRegionIdx >= 0) {
-                                    onSelectFace(SelectedFaceTarget.Region(hitRegionIdx))
-                                    return@detectTapGestures
-                                }
-                                val hitSug = suggestions.firstOrNull { s ->
-                                    nx in (s.x - s.w / 2f)..(s.x + s.w / 2f) &&
-                                        ny in (s.y - s.h / 2f)..(s.y + s.h / 2f)
-                                }
-                                if (hitSug != null) {
-                                    onSelectFace(SelectedFaceTarget.Suggestion(hitSug.id))
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    val dash = dashEffect
+                                    val padH = 6.dp.toPx()
+                                    val padV = 2.dp.toPx()
+                                    val pillRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+                                    regions.forEachIndexed { idx, r ->
+                                        if (!r.x.isFinite() || !r.y.isFinite() || !r.w.isFinite() || !r.h.isFinite()) {
+                                            return@forEachIndexed
+                                        }
+                                        val selected = selectedFace is SelectedFaceTarget.Region && selectedFace.index == idx
+                                        val color = if (r.unsaved) XmpUnsavedGreenColor else primaryColor
+                                        val bw = r.w.coerceIn(0.001f, 1f) * dw
+                                        val bh = r.h.coerceIn(0.001f, 1f) * dh
+                                        drawRect(
+                                            color = color,
+                                            topLeft = Offset(ox + (r.x - r.w / 2f) * dw, oy + (r.y - r.h / 2f) * dh),
+                                            size = Size(bw, bh),
+                                            style = Stroke(width = (if (selected) 3.5.dp else 2.2.dp).toPx())
+                                        )
+                                        val measured = measuredRegionLabels.getOrNull(idx)
+                                        if (measured != null) {
+                                            val pillW = measured.size.width + padH * 2f
+                                            val pillH = measured.size.height + padV * 2f
+                                            val pillX = (ox + r.x * dw - pillW / 2f)
+                                                .coerceIn(ox, (ox + dw - pillW).coerceAtLeast(ox))
+                                            val pillY = (oy + (r.y + r.h / 2f) * dh + 3.dp.toPx())
+                                                .coerceIn(oy, (oy + dh - pillH).coerceAtLeast(oy))
+                                            val pillTextColor = if (r.unsaved) {
+                                                Color.White
+                                            } else {
+                                                val bgLum = color.luminance()
+                                                val fgLum = onPrimaryColor.luminance()
+                                                if (abs(bgLum - fgLum) >= 0.25f) {
+                                                    onPrimaryColor
+                                                } else if (bgLum > 0.45f) {
+                                                    Color.Black
+                                                } else {
+                                                    Color.White
+                                                }
+                                            }
+                                            drawRoundRect(
+                                                color = color,
+                                                topLeft = Offset(pillX, pillY),
+                                                size = Size(pillW, pillH),
+                                                cornerRadius = pillRadius
+                                            )
+                                            drawText(
+                                                textLayoutResult = measured,
+                                                color = pillTextColor,
+                                                topLeft = Offset(pillX + padH, pillY + padV)
+                                            )
+                                        }
+                                    }
+                                    suggestions.forEach { s ->
+                                        if (!s.x.isFinite() || !s.y.isFinite() || !s.w.isFinite() || !s.h.isFinite()) {
+                                            return@forEach
+                                        }
+                                        val selected = selectedFace is SelectedFaceTarget.Suggestion && selectedFace.id == s.id
+                                        val color = if (!s.suggestedName.isNullOrBlank()) XmpSuggestionAmberColor else Color.White.copy(alpha = 0.85f)
+                                        val bw = s.w.coerceIn(0.001f, 1f) * dw
+                                        val bh = s.h.coerceIn(0.001f, 1f) * dh
+                                        drawRect(
+                                            color = color,
+                                            topLeft = Offset(ox + (s.x - s.w / 2f) * dw, oy + (s.y - s.h / 2f) * dh),
+                                            size = Size(bw, bh),
+                                            style = Stroke(width = (if (selected) 3.5.dp else 2.2.dp).toPx(), pathEffect = dash)
+                                        )
+                                        val measured = measuredSuggestionLabels[s.id]
+                                        if (measured != null) {
+                                            val pillW = measured.size.width + padH * 2f
+                                            val pillH = measured.size.height + padV * 2f
+                                            val pillX = (ox + s.x * dw - pillW / 2f)
+                                                .coerceIn(ox, (ox + dw - pillW).coerceAtLeast(ox))
+                                            val pillY = (oy + (s.y + s.h / 2f) * dh + 3.dp.toPx())
+                                                .coerceIn(oy, (oy + dh - pillH).coerceAtLeast(oy))
+                                            drawRoundRect(
+                                                color = XmpSuggestionAmberColor,
+                                                topLeft = Offset(pillX, pillY),
+                                                size = Size(pillW, pillH),
+                                                cornerRadius = pillRadius
+                                            )
+                                            drawText(
+                                                textLayoutResult = measured,
+                                                color = Color.Black,
+                                                topLeft = Offset(pillX + padH, pillY + padV)
+                                            )
+                                        }
+                                    }
+                                    if (selectedFace is SelectedFaceTarget.Draft) {
+                                        drawRect(
+                                            color = XmpUnsavedGreenColor,
+                                            topLeft = Offset(
+                                                ox + (selectedFace.x - selectedFace.w / 2f) * dw,
+                                                oy + (selectedFace.y - selectedFace.h / 2f) * dh
+                                            ),
+                                            size = Size(selectedFace.w * dw, selectedFace.h * dh),
+                                            style = Stroke(width = 3.dp.toPx(), pathEffect = dash)
+                                        )
+                                    }
+                                    if (adjustableBox != null) {
+                                        val leftPx = ox + (adjustableBox.x - adjustableBox.w / 2f) * dw
+                                        val rightPx = ox + (adjustableBox.x + adjustableBox.w / 2f) * dw
+                                        val topPx = oy + (adjustableBox.y - adjustableBox.h / 2f) * dh
+                                        val bottomPx = oy + (adjustableBox.y + adjustableBox.h / 2f) * dh
+                                        val handleRadius = (6.dp.toPx() / zoomScale.coerceAtLeast(1f))
+                                        val ringWidth = (2.dp.toPx() / zoomScale.coerceAtLeast(1f))
+                                        listOf(
+                                            Offset(leftPx, topPx),
+                                            Offset(rightPx, topPx),
+                                            Offset(leftPx, bottomPx),
+                                            Offset(rightPx, bottomPx)
+                                        ).forEach { center ->
+                                            drawCircle(color = Color.White, radius = handleRadius + ringWidth, center = center)
+                                            drawCircle(color = XmpUnsavedGreenColor, radius = handleRadius, center = center)
+                                        }
+                                    }
                                 }
                             }
                         }
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                scaleX = zoomScale
-                                scaleY = zoomScale
-                                translationX = panOffset.x
-                                translationY = panOffset.y
-                            }
-                    ) {
-                        AsyncImage(
-                            model = request,
-                            contentDescription = mediaName,
-                            contentScale = ContentScale.Fit,
-                            onSuccess = { state ->
-                                val sz = state.painter.intrinsicSize
-                                if (sz.width > 0f && sz.height > 0f) intrinsicSize = sz
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
 
-                        if (showFaceBoxes && fitMetrics != null) {
-                            val dw = fitMetrics[0]
-                            val dh = fitMetrics[1]
-                            val ox = fitMetrics[2]
-                            val oy = fitMetrics[3]
+                        // Live drag rectangle while drawing new face
+                        if (isAddFaceMode && dragStartPx != null && dragCurrentPx != null) {
                             Canvas(modifier = Modifier.fillMaxSize()) {
-                                val dash = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
-                                val padH = 6.dp.toPx()
-                                val padV = 2.dp.toPx()
-                                val pillRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
-                                val maxBadgeTextWidth = ((dw - padH * 2f).roundToInt()).coerceAtLeast(1)
-                                regions.forEachIndexed { idx, r ->
-                                    if (!r.x.isFinite() || !r.y.isFinite() || !r.w.isFinite() || !r.h.isFinite()) {
-                                        return@forEachIndexed
-                                    }
-                                    val selected = selectedFace is SelectedFaceTarget.Region && selectedFace.index == idx
-                                    val color = if (r.unsaved) XmpUnsavedGreenColor else primaryColor
-                                    val bw = r.w.coerceIn(0.001f, 1f) * dw
-                                    val bh = r.h.coerceIn(0.001f, 1f) * dh
-                                    drawRect(
-                                        color = color,
-                                        topLeft = Offset(ox + (r.x - r.w / 2f) * dw, oy + (r.y - r.h / 2f) * dh),
-                                        size = Size(bw, bh),
-                                        style = Stroke(width = (if (selected) 3.5.dp else 2.2.dp).toPx())
-                                    )
-                                    if (r.name.isNotBlank()) {
-                                        val measured = textMeasurer.measure(
-                                            text = r.name,
-                                            style = faceBadgeTextStyle,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            constraints = Constraints(maxWidth = maxBadgeTextWidth)
-                                        )
-                                        val pillW = measured.size.width + padH * 2f
-                                        val pillH = measured.size.height + padV * 2f
-                                        val pillX = (ox + r.x * dw - pillW / 2f)
-                                            .coerceIn(ox, (ox + dw - pillW).coerceAtLeast(ox))
-                                        val pillY = (oy + (r.y + r.h / 2f) * dh + 3.dp.toPx())
-                                            .coerceIn(oy, (oy + dh - pillH).coerceAtLeast(oy))
-                                         val pillTextColor = if (r.unsaved) {
-                                             Color.White
-                                         } else {
-                                             val bgLum = color.luminance()
-                                             val fgLum = onPrimaryColor.luminance()
-                                             if (abs(bgLum - fgLum) >= 0.25f) {
-                                                 onPrimaryColor
-                                             } else if (bgLum > 0.45f) {
-                                                 Color.Black
-                                             } else {
-                                                 Color.White
-                                             }
-                                         }
-                                         drawRoundRect(
-                                             color = color,
-                                             topLeft = Offset(pillX, pillY),
-                                             size = Size(pillW, pillH),
-                                             cornerRadius = pillRadius
-                                         )
-                                         drawText(
-                                             textLayoutResult = measured,
-                                             color = pillTextColor,
-                                             topLeft = Offset(pillX + padH, pillY + padV)
-                                         )
-                                    }
-                                }
-                                suggestions.forEach { s ->
-                                    if (!s.x.isFinite() || !s.y.isFinite() || !s.w.isFinite() || !s.h.isFinite()) {
-                                        return@forEach
-                                    }
-                                    val selected = selectedFace is SelectedFaceTarget.Suggestion && selectedFace.id == s.id
-                                    val color = if (!s.suggestedName.isNullOrBlank()) XmpSuggestionAmberColor else Color.White.copy(alpha = 0.85f)
-                                    val bw = s.w.coerceIn(0.001f, 1f) * dw
-                                    val bh = s.h.coerceIn(0.001f, 1f) * dh
-                                    drawRect(
-                                        color = color,
-                                        topLeft = Offset(ox + (s.x - s.w / 2f) * dw, oy + (s.y - s.h / 2f) * dh),
-                                        size = Size(bw, bh),
-                                        style = Stroke(width = (if (selected) 3.5.dp else 2.2.dp).toPx(), pathEffect = dash)
-                                    )
-                                    if (!s.suggestedName.isNullOrBlank()) {
-                                        val measured = textMeasurer.measure(
-                                            text = s.suggestedName,
-                                            style = faceBadgeTextStyle,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            constraints = Constraints(maxWidth = maxBadgeTextWidth)
-                                        )
-                                        val pillW = measured.size.width + padH * 2f
-                                        val pillH = measured.size.height + padV * 2f
-                                        val pillX = (ox + s.x * dw - pillW / 2f)
-                                            .coerceIn(ox, (ox + dw - pillW).coerceAtLeast(ox))
-                                        val pillY = (oy + (s.y + s.h / 2f) * dh + 3.dp.toPx())
-                                            .coerceIn(oy, (oy + dh - pillH).coerceAtLeast(oy))
-                                        drawRoundRect(
-                                            color = XmpSuggestionAmberColor,
-                                            topLeft = Offset(pillX, pillY),
-                                            size = Size(pillW, pillH),
-                                            cornerRadius = pillRadius
-                                        )
-                                        drawText(
-                                            textLayoutResult = measured,
-                                            color = Color.Black,
-                                            topLeft = Offset(pillX + padH, pillY + padV)
-                                        )
-                                    }
-                                }
-                                if (selectedFace is SelectedFaceTarget.Draft) {
-                                    drawRect(
-                                        color = XmpUnsavedGreenColor,
-                                        topLeft = Offset(
-                                            ox + (selectedFace.x - selectedFace.w / 2f) * dw,
-                                            oy + (selectedFace.y - selectedFace.h / 2f) * dh
-                                        ),
-                                        size = Size(selectedFace.w * dw, selectedFace.h * dh),
-                                        style = Stroke(width = 3.dp.toPx(), pathEffect = dash)
-                                    )
-                                }
-                                if (adjustableBox != null) {
-                                    val leftPx = ox + (adjustableBox.x - adjustableBox.w / 2f) * dw
-                                    val rightPx = ox + (adjustableBox.x + adjustableBox.w / 2f) * dw
-                                    val topPx = oy + (adjustableBox.y - adjustableBox.h / 2f) * dh
-                                    val bottomPx = oy + (adjustableBox.y + adjustableBox.h / 2f) * dh
-                                    val handleRadius = (6.dp.toPx() / zoomScale.coerceAtLeast(1f))
-                                    val ringWidth = (2.dp.toPx() / zoomScale.coerceAtLeast(1f))
-                                    listOf(
-                                        Offset(leftPx, topPx),
-                                        Offset(rightPx, topPx),
-                                        Offset(leftPx, bottomPx),
-                                        Offset(rightPx, bottomPx)
-                                    ).forEach { center ->
-                                        drawCircle(color = Color.White, radius = handleRadius + ringWidth, center = center)
-                                        drawCircle(color = XmpUnsavedGreenColor, radius = handleRadius, center = center)
-                                    }
-                                }
+                                val s = dragStartPx!!
+                                val e = dragCurrentPx!!
+                                val left = min(s.x, e.x)
+                                val top = min(s.y, e.y)
+                                val w = abs(e.x - s.x)
+                                val h = abs(e.y - s.y)
+                                drawRect(
+                                    color = XmpUnsavedGreenColor.copy(alpha = 0.18f),
+                                    topLeft = Offset(left, top),
+                                    size = Size(w, h)
+                                )
+                                drawRect(
+                                    color = XmpUnsavedGreenColor,
+                                    topLeft = Offset(left, top),
+                                    size = Size(w, h),
+                                    style = Stroke(width = 2.5.dp.toPx())
+                                )
                             }
                         }
                     }
 
-                    // Live drag rectangle while drawing new face
-                    if (isAddFaceMode && dragStartPx != null && dragCurrentPx != null) {
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            val s = dragStartPx!!
-                            val e = dragCurrentPx!!
-                            val left = min(s.x, e.x)
-                            val top = min(s.y, e.y)
-                            val w = abs(e.x - s.x)
-                            val h = abs(e.y - s.y)
-                            drawRect(
-                                color = XmpUnsavedGreenColor.copy(alpha = 0.18f),
-                                topLeft = Offset(left, top),
-                                size = Size(w, h)
-                            )
-                            drawRect(
-                                color = XmpUnsavedGreenColor,
-                                topLeft = Offset(left, top),
-                                size = Size(w, h),
-                                style = Stroke(width = 2.5.dp.toPx())
-                            )
-                        }
-                    }
-
-                    // Zoom controls overlay (bottom-end)
+                    // Zoom controls overlay (sibling above gesture surface so taps never contend with drag/tap detectors)
                     if (!isVideo) {
                         Surface(
                             color = Color.Black.copy(alpha = 0.68f),
@@ -1223,7 +1418,8 @@ private fun XmpPhotoPreviewPane(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 IconButton(
                                     onClick = { onZoomChange(zoomScale - 0.5f) },
-                                    enabled = zoomScale > 1f
+                                    enabled = zoomScale > 1f,
+                                    modifier = Modifier.testTag("xmp_zoom_out_button")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Remove,
@@ -1240,10 +1436,12 @@ private fun XmpPhotoPreviewPane(
                                         .minimumInteractiveComponentSize()
                                         .clickable { onZoomChange(1f) }
                                         .padding(horizontal = 4.dp)
+                                        .testTag("xmp_zoom_reset_button")
                                 )
                                 IconButton(
                                     onClick = { onZoomChange(zoomScale + 0.5f) },
-                                    enabled = zoomScale < 4f
+                                    enabled = zoomScale < 4f,
+                                    modifier = Modifier.testTag("xmp_zoom_in_button")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Add,

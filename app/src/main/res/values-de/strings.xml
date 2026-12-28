@@ -573,24 +573,6 @@
     <string name="tv_video_seek_forward_badge">+10s</string>
     <string name="tv_video_restart_badge">0:00</string>
 
-    <!-- Smart-Search-Erweiterung -->
-    <string name="smart_search_title">Smart Search</string>
-    <string name="smart_search_desc">Fotos mit natürlicher Sprache über die PiGallery2 Smart-Search-Erweiterung durchsuchen.</string>
-    <string name="smart_search_missing_extension_hint">Fehlende Erweiterung: Installiere pigallery2-smart-search-extension auf deinem PiGallery2-Server, um diese Funktion zu aktivieren.</string>
-    <string name="smart_search_admin_required_hint">Admin-Rechte erforderlich: Smart Search ist auf diesem Server nur für Administratoren freigegeben.</string>
-    <string name="smart_search_permission_denied_hint">Unzureichende Berechtigungen: Dein Konto darf Smart Search auf diesem Server nicht verwenden.</string>
-    <string name="smart_search_checking">Prüfe Server auf Smart-Search-Erweiterung…</string>
-    <string name="smart_search_recheck">Prüfen</string>
-    <string name="smart_search_recheck_cd">Verfügbarkeit der Smart-Search-Erweiterung erneut prüfen</string>
-    <string name="smart_search_mode_chip">Smart Search</string>
-    <string name="standard_search_mode_chip">Standard</string>
-    <string name="smart_search_toggle_enable">Zu Smart Search wechseln</string>
-    <string name="smart_search_toggle_disable">Zur normalen Suche wechseln</string>
-    <string name="smart_search_placeholder">Beschreibe, wonach du suchst…</string>
-    <string name="smart_search_unavailable_error">Die Smart-Search-Erweiterung ist auf dem Server nicht installiert oder nicht aktiviert.</string>
-    <string name="smart_search_endpoint_unavailable">Der Smart-Search-Endpunkt ist auf diesem Server nicht erreichbar. Nutze die normale Suche oder prüfe die Erweiterungs-Logs.</string>
-    <string name="smart_search_fallback_notice">Smart-Search-Endpunkt nicht verfügbar — zeige normale Suchergebnisse</string>
-
     <!-- XMP-Metadaten-Editor-Erweiterung -->
     <string name="xmp_editor_title">XMP-Metadaten-Editor</string>
     <string name="xmp_editor_desc">Tags, Bewertungen und Gesichtsbereiche bearbeiten sowie erkannte Gesichter über PiGallery2XMPEditor prüfen.</string>

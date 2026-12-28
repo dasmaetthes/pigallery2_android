@@ -22,7 +22,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Sort
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
@@ -680,11 +679,6 @@ private fun UnifiedTopBarTitleContent(
             }
         }
         if (activeTab == ActiveTab.GALLERY) {
-            val isSmartSearchEnabled by viewModel.isSmartSearchEnabled.collectAsState()
-            val isSmartSearchModeActive by viewModel.isSmartSearchModeActive.collectAsState()
-            val smartSearchActive = activeTab == ActiveTab.GALLERY &&
-                isSmartSearchEnabled &&
-                isSmartSearchModeActive
             val fieldDownTarget = if (showSearchSuggestions) {
                 if (searchQuery.isNotBlank()) searchQuickActionFocusRequester else searchSuggestionsFocusRequester
             } else {
@@ -702,76 +696,16 @@ private fun UnifiedTopBarTitleContent(
                     onTextFieldValueChange(newValue)
                     if (searchQuery != newValue.text) {
                         viewModel.updateSearchQueryText(newValue.text)
-                        if (!smartSearchActive || com.example.data.SmartSearchExtensionHelper.isStructuredPiGalleryQuery(newValue.text)) {
-                            viewModel.fetchSearchSuggestions(newValue.text)
-                        } else {
-                            viewModel.searchSuggestions.value = emptyList()
-                        }
+                        viewModel.fetchSearchSuggestions(newValue.text)
                         viewModel.showSearchSuggestions.value = true
                     }
                 },
                 placeholder = {
                     Text(
-                        stringResource(
-                            if (smartSearchActive) R.string.smart_search_placeholder else R.string.search
-                        ),
+                        stringResource(R.string.search),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                },
-                trailingIcon = if (activeTab == ActiveTab.GALLERY && isSmartSearchEnabled) {
-                    {
-                        val toggleBg by animateColorAsState(
-                            targetValue = if (isSmartSearchModeActive) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                Color.Transparent
-                            },
-                            animationSpec = tween(durationMillis = 180),
-                            label = "smartSearchToggleBg"
-                        )
-                        val toggleTint by animateColorAsState(
-                            targetValue = if (isSmartSearchModeActive) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            animationSpec = tween(durationMillis = 180),
-                            label = "smartSearchToggleTint"
-                        )
-                        IconButton(
-                            onClick = {
-                                viewModel.setSmartSearchModeActive(!isSmartSearchModeActive)
-                            },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .tvFocus(shape = CircleShape)
-                                .testTag("topbar_smart_search_toggle")
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(toggleBg),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.AutoAwesome,
-                                    contentDescription = stringResource(
-                                        if (isSmartSearchModeActive) {
-                                            R.string.smart_search_toggle_disable
-                                        } else {
-                                            R.string.smart_search_toggle_enable
-                                        }
-                                    ),
-                                    tint = toggleTint,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    null
                 },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),

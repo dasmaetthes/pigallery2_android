@@ -2,6 +2,11 @@ package com.example
 
 import android.app.Application
 import android.content.Context
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -15,6 +20,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.ApiMedia
 import com.example.data.ApiMediaMetadata
@@ -1269,5 +1276,784 @@ class XmpEditorExtensionTest {
         assertTrue(adjusted.x.isFinite() && adjusted.y.isFinite())
         assertTrue(adjusted.w.isFinite() && adjusted.h.isFinite())
         assertFalse(XmpEditorHelper.isSameFaceBox(Float.NaN, 0.5f, 0.2f, 0.2f, 0.5f, 0.5f, 0.2f, 0.2f))
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp")
+    fun `face review unknown faces aligns name input, icon accept, and icon reject in one row`() {
+        prefs.serverUrl = "https://gallery.example.org"
+        prefs.xmpEditorBasePath = "/pgapi/extension"
+        prefs.csrfToken = "test-csrf-token"
+        prefs.xmpEditorExtensionChecked = true
+        prefs.xmpEditorExtensionInstalled = true
+        prefs.xmpEditorCanEdit = true
+        prefs.xmpEditorFaceRecognitionEnabled = true
+
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        vm.api.client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val body = when {
+                    req.url.encodedPath == "/pgapi/extension/xmp/faces-review" -> """
+                        {
+                          "error": null,
+                          "result": {
+                            "enabled": true,
+                            "totalPending": 2,
+                            "people": [],
+                            "unknownClusters": [],
+                            "unknownSingles": [
+                              {"id": "u1", "relativePath": "Trip/img1.jpg", "fileName": "img1.jpg", "folderName": "Trip", "x": 0.4, "y": 0.4, "w": 0.2, "h": 0.2, "confidence": 0.0},
+                              {"id": "u2", "relativePath": "Trip/img2.jpg", "fileName": "img2.jpg", "folderName": "Trip", "x": 0.5, "y": 0.5, "w": 0.2, "h": 0.2, "confidence": 0.0}
+                            ],
+                            "knownPeople": [{"name": "Alice", "count": 5}]
+                          }
+                        }
+                    """.trimIndent()
+                    else -> """{"error": null, "result": {}}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        composeRule.setContent {
+            androidx.compose.material3.MaterialTheme {
+                com.example.ui.FaceReviewTabContent(viewModel = vm)
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            runCatching {
+                composeRule.onNodeWithTag("face_review_singles_card").assertIsDisplayed()
+                true
+            }.getOrDefault(false)
+        }
+
+        composeRule.onNodeWithTag("face_review_singles_card").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("face_review_unknown_actions_row").assertIsDisplayed()
+        val inputBounds = composeRule.onNodeWithTag("face_review_assign_person_input")
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val acceptBounds = composeRule.onNodeWithTag("face_review_assign_confirm_button")
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val rejectBounds = composeRule.onNodeWithTag("face_review_dismiss_button")
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+
+        // Name input, accept icon, and reject icon all share one horizontal row left-to-right
+        assertEquals(inputBounds.center.y, acceptBounds.center.y, 12f)
+        assertEquals(inputBounds.center.y, rejectBounds.center.y, 12f)
+        assertTrue("Accept icon should sit to the right of input", acceptBounds.left >= inputBounds.right - 2f)
+        assertTrue("Reject icon should sit to the right of accept icon", rejectBounds.left >= acceptBounds.right - 2f)
+
+        // Accept and Reject use icons only (no button text labels)
+        composeRule.onNodeWithText(context.getString(R.string.face_review_assign_confirm)).assertDoesNotExist()
+        composeRule.onNodeWithText(context.getString(R.string.face_review_dismiss)).assertDoesNotExist()
+
+        // Selecting a face and typing a name enables both icon actions
+        composeRule.onNodeWithTag("face_review_assign_confirm_button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("face_review_dismiss_button").assertIsNotEnabled()
+
+        composeRule.onNodeWithTag("face_review_item_u1").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("face_review_dismiss_button").assertIsEnabled()
+        composeRule.onNodeWithTag("face_review_assign_confirm_button").assertIsNotEnabled()
+
+        composeRule.onNodeWithTag("face_review_assign_person_input").performTextInput("Alice")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("face_review_assign_confirm_button").assertIsEnabled()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp")
+    fun `metadata editor and batch metadata editor close buttons react reliably with touch micro-movement`() {
+        prefs.serverUrl = "https://gallery.example.org"
+        prefs.xmpEditorBasePath = "/pgapi/extension"
+        prefs.csrfToken = "test-csrf-token"
+
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        vm.api.client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val body = when {
+                    req.url.encodedPath.startsWith("/pgapi/extension/xmp/photo") -> """
+                        {
+                          "error": null,
+                          "result": {
+                            "relativePath": "Trip/sunset.jpg",
+                            "delimiter": "|",
+                            "tags": ["Vacation"],
+                            "folderTags": [],
+                            "rating": 3,
+                            "faces": {"enabled": false, "regions": [], "suggestions": []}
+                          }
+                        }
+                    """.trimIndent()
+                    req.url.encodedPath == "/pgapi/extension/xmp/taxonomy" -> """
+                        {"error": null, "result": {"delimiter": "|", "allTags": ["Vacation"], "counts": {}, "lastFive": []}}
+                    """.trimIndent()
+                    else -> """{"error": null, "result": {"people": []}}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val media = ApiMedia(
+            id = 1,
+            name = "sunset.jpg",
+            metadata = ApiMediaMetadata(keywords = listOf("Vacation")),
+            parentPath = "Trip"
+        )
+        var showSingle = androidx.compose.runtime.mutableStateOf(true)
+        var showBatch = androidx.compose.runtime.mutableStateOf(false)
+        var singleDismissed = false
+        var batchDismissed = false
+        var backgroundClicked = false
+
+        composeRule.setContent {
+            androidx.compose.material3.MaterialTheme {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    // Underlying clickable screen that must NOT receive touches while modal is open
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable { backgroundClicked = true }
+                    )
+                    if (showSingle.value) {
+                        com.example.ui.XmpMetadataEditorDialog(
+                            media = media,
+                            viewModel = vm,
+                            onDismiss = {
+                                singleDismissed = true
+                                showSingle.value = false
+                            }
+                        )
+                    }
+                    if (showBatch.value) {
+                        BatchXmpMetadataEditorDialog(
+                            initialMedia = listOf(media),
+                            viewModel = vm,
+                            onDismiss = {
+                                batchDismissed = true
+                                showBatch.value = false
+                            }
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Realistic touch with finger micro-movement (ACTION_MOVE between DOWN and UP) on single editor left close button
+        composeRule.onNodeWithTag("xmp_editor_close_button").assertIsDisplayed().performTouchInput {
+            down(center)
+            moveBy(Offset(4f, 3f))
+            up()
+        }
+        composeRule.waitForIdle()
+        assertTrue("Single metadata editor close button must react even with touch micro-movement", singleDismissed)
+        assertFalse("Modal touch must not leak to underlying background", backgroundClicked)
+
+        // Now test Batch (multi-edit) metadata editor left close button with touch micro-movement
+        showBatch.value = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("batch_xmp_close_button").assertIsDisplayed().performTouchInput {
+            down(center)
+            moveBy(Offset(4f, 3f))
+            up()
+        }
+        composeRule.waitForIdle()
+        assertTrue("Batch metadata editor close button must react even with touch micro-movement", batchDismissed)
+        assertFalse("Batch modal touch must not leak to underlying background", backgroundClicked)
+    }
+
+    @Test
+    fun `savePhotoMetadata refreshes stale CSRF and Set-Cookie on 403 retry and throws when saved is false`() {
+        prefs.xmpEditorBasePath = "/pgapi/extension"
+        prefs.csrfToken = "stale-csrf-token"
+        prefs.cookies = "pigallery2-session=old-sess; _csrf=old-secret"
+
+        var postAttempts = 0
+        var csrfRefreshCalls = 0
+        val receivedCsrfHeaders = mutableListOf<String?>()
+        val receivedCookies = mutableListOf<String?>()
+
+        api.client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                when {
+                    req.method == "POST" && path == "/pgapi/extension/xmp/photo/Trip/beach.jpg" -> {
+                        postAttempts++
+                        receivedCsrfHeaders.add(req.header("CSRF-Token"))
+                        receivedCookies.add(req.header("Cookie"))
+                        if (postAttempts == 1) {
+                            Response.Builder()
+                                .request(req)
+                                .protocol(Protocol.HTTP_1_1)
+                                .code(403)
+                                .message("Forbidden")
+                                .body("""{"error":{"code":403,"message":"invalid csrf token"}}""".toResponseBody("application/json".toMediaType()))
+                                .build()
+                        } else {
+                            Response.Builder()
+                                .request(req)
+                                .protocol(Protocol.HTTP_1_1)
+                                .code(200)
+                                .message("OK")
+                                .body("""{"error":null,"result":{"saved":true,"tags":["Summer"],"rating":5}}""".toResponseBody("application/json".toMediaType()))
+                                .build()
+                        }
+                    }
+                    req.method == "GET" && path == "/pgapi/user/me" -> {
+                        csrfRefreshCalls++
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .addHeader("Set-Cookie", "_csrf=fresh-secret; Path=/; HttpOnly")
+                            .addHeader("CSRF-Token", "fresh-csrf-token")
+                            .body("""{"error":null,"result":{"id":1,"name":"alice","role":3,"csrfToken":"fresh-csrf-token"}}""".toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    req.method == "POST" && path == "/pgapi/extension/xmp/photo/Trip/fail.jpg" -> {
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body("""{"error":null,"result":{"saved":false,"error":"ExifTool write failed"}}""".toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    else -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(404)
+                        .message("Not Found")
+                        .body("""{"error":{"code":404,"message":"Not found"}}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+            }
+            .build()
+
+        val result = api.xmpEditorApi.savePhotoMetadata(
+            serverUrl = "https://gallery.example.org",
+            relativePath = "Trip/beach.jpg",
+            cookies = prefs.cookies ?: "",
+            apiPrefix = "/pgapi",
+            tags = listOf("Summer"),
+            newlyAdded = listOf("Summer"),
+            rating = 5,
+            faces = null
+        )
+
+        assertTrue(result.saved)
+        assertEquals(2, postAttempts)
+        assertEquals(1, csrfRefreshCalls)
+        assertEquals("stale-csrf-token", receivedCsrfHeaders[0])
+        assertEquals("fresh-csrf-token", receivedCsrfHeaders[1])
+        assertTrue(
+            "Retried POST must include merged _csrf cookie from Set-Cookie",
+            receivedCookies[1]?.contains("_csrf=fresh-secret") == true
+        )
+        assertTrue(
+            "Retried POST must preserve session cookie",
+            receivedCookies[1]?.contains("pigallery2-session=old-sess") == true
+        )
+        assertEquals("fresh-csrf-token", prefs.csrfToken)
+
+        // Verify saved == false throws IOException instead of falsely reporting success
+        var threwOnSavedFalse = false
+        try {
+            api.xmpEditorApi.savePhotoMetadata(
+                serverUrl = "https://gallery.example.org",
+                relativePath = "Trip/fail.jpg",
+                cookies = prefs.cookies ?: "",
+                apiPrefix = "/pgapi",
+                tags = listOf("Summer"),
+                newlyAdded = emptyList(),
+                rating = 3,
+                faces = null
+            )
+        } catch (e: java.io.IOException) {
+            threwOnSavedFalse = e.message?.contains("ExifTool write failed") == true
+        }
+        assertTrue("savePhotoMetadata must throw IOException when server returns saved=false", threwOnSavedFalse)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h640dp")
+    fun `xmp metadata editor scrolls vertically over photo preview and reacts to zoom and rating buttons`() {
+        prefs.serverUrl = "https://gallery.example.org"
+        prefs.xmpEditorBasePath = "/pgapi/extension"
+        prefs.csrfToken = "test-csrf-token"
+        prefs.xmpEditorExtensionChecked = true
+        prefs.xmpEditorExtensionInstalled = true
+        prefs.xmpEditorCanEdit = true
+        prefs.xmpEditorFaceRecognitionEnabled = true
+
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        vm.api.client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val body = when {
+                    req.url.encodedPath.startsWith("/pgapi/extension/xmp/photo") -> """
+                        {
+                          "error": null,
+                          "result": {
+                            "relativePath": "Trip/portrait.jpg",
+                            "delimiter": "|",
+                            "tags": ["Tag1", "Tag2", "Tag3", "Tag4", "Tag5", "Tag6", "Tag7", "Tag8"],
+                            "folderTags": ["FolderTag1", "FolderTag2"],
+                            "rating": 2,
+                            "faces": {
+                              "enabled": true,
+                              "status": "ready",
+                              "regions": [
+                                {"name": "Alice", "x": 0.4, "y": 0.4, "w": 0.2, "h": 0.2},
+                                {"name": "Bob", "x": 0.7, "y": 0.4, "w": 0.2, "h": 0.2}
+                              ],
+                              "suggestions": []
+                            }
+                          }
+                        }
+                    """.trimIndent()
+                    req.url.encodedPath == "/pgapi/extension/xmp/taxonomy" -> """
+                        {"error": null, "result": {"delimiter": "|", "allTags": ["Tag1", "Tag2", "Summer", "Travel"], "counts": {}, "lastFive": ["Summer", "Travel"]}}
+                    """.trimIndent()
+                    else -> """{"error": null, "result": {"people": [{"name": "Alice", "count": 5}, {"name": "Bob", "count": 3}]}}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val media = ApiMedia(
+            id = 77,
+            name = "portrait.jpg",
+            metadata = ApiMediaMetadata(keywords = listOf("Tag1"), rating = 2),
+            parentPath = "Trip"
+        )
+
+        composeRule.setContent {
+            androidx.compose.material3.MaterialTheme {
+                com.example.ui.XmpMetadataEditorDialog(
+                    media = media,
+                    viewModel = vm,
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            runCatching {
+                composeRule.onNodeWithTag("xmp_photo_preview_surface").assertIsDisplayed()
+                composeRule.onNodeWithTag("xmp_faces_toolbar_row").assertIsDisplayed()
+                true
+            }.getOrDefault(false)
+        }
+
+        // Zoom buttons sit outside the drag surface and react immediately
+        composeRule.onNodeWithTag("xmp_zoom_in_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("xmp_zoom_reset_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        // Measure toolbar Y position before swiping upward directly on the photo preview surface
+        val toolbarBeforeY = composeRule.onNodeWithTag("xmp_faces_toolbar_row")
+            .fetchSemanticsNode().boundsInRoot.top
+
+        // Swipe vertically upward starting on the photo preview (at zoom=1x, outside any face box)
+        composeRule.onNodeWithTag("xmp_photo_preview_surface").performTouchInput {
+            swipeUp(
+                startY = bottom - 8f,
+                endY = top + 8f,
+                durationMillis = 200
+            )
+        }
+        composeRule.waitForIdle()
+
+        val toolbarAfterY = composeRule.onNodeWithTag("xmp_faces_toolbar_row")
+            .fetchSemanticsNode().boundsInRoot.top
+        assertTrue(
+            "Swiping vertically on photo preview must scroll the metadata editor (before=$toolbarBeforeY, after=$toolbarAfterY)",
+            toolbarAfterY < toolbarBeforeY - 10f
+        )
+
+        // Rating star button below the fold can be scrolled to and clicked reliably
+        composeRule.onNodeWithTag("xmp_star_5").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("xmp_editor_save_button").assertIsDisplayed().assertIsEnabled()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp")
+    fun `xmp metadata editor save commits pending tag, reloads image version, patches activeMediaList, and refreshes PiGallery2 DB`() {
+        prefs.serverUrl = "https://gallery.example.org"
+        prefs.xmpEditorBasePath = "/pgapi/extension"
+        prefs.csrfToken = "test-csrf-token"
+        prefs.cookies = "pigallery2-session=abc"
+        prefs.xmpEditorExtensionChecked = true
+        prefs.xmpEditorExtensionInstalled = true
+        prefs.xmpEditorCanEdit = true
+
+        val capturedSaveBody = java.util.concurrent.atomic.AtomicReference("")
+        val galleryDirRequests = java.util.concurrent.CopyOnWriteArrayList<okhttp3.Request>()
+        val allRequests = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        vm.api.client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                allRequests.add("${req.method} $path")
+                val body = when {
+                    req.method == "GET" && path == "/pgapi/extension/xmp/photo/Trip/sunset.jpg" -> """
+                        {
+                          "error": null,
+                          "result": {
+                            "relativePath": "Trip/sunset.jpg",
+                            "delimiter": "|",
+                            "tags": ["Vacation"],
+                            "folderTags": [],
+                            "rating": 3,
+                            "faces": {"enabled": false, "regions": [], "suggestions": []}
+                          }
+                        }
+                    """.trimIndent()
+                    req.method == "POST" && path == "/pgapi/extension/xmp/photo/Trip/sunset.jpg" -> {
+                        val buffer = okio.Buffer()
+                        req.body?.writeTo(buffer)
+                        capturedSaveBody.set(buffer.readUtf8())
+                        """
+                        {
+                          "error": null,
+                          "result": {
+                            "saved": true,
+                            "tags": ["Vacation", "GoldenHour"],
+                            "rating": 5,
+                            "faces": {"enabled": false, "regions": [], "suggestions": []}
+                          }
+                        }
+                        """.trimIndent()
+                    }
+                    req.method == "GET" && path == "/pgapi/extension/xmp/taxonomy" -> """
+                        {"error": null, "result": {"delimiter": "|", "allTags": ["Vacation"], "counts": {}, "lastFive": []}}
+                    """.trimIndent()
+                    req.method == "GET" && path == "/pgapi/extension/xmp/faces-people" -> """
+                        {"error": null, "result": {"people": []}}
+                    """.trimIndent()
+                    req.method == "GET" && path.startsWith("/pgapi/gallery/content/Trip") -> {
+                        galleryDirRequests.add(req)
+                        """
+                        {
+                          "error": null,
+                          "result": {
+                            "directory": {
+                              "id": 10,
+                              "name": "Trip",
+                              "path": ".",
+                              "lastModified": 1700000100,
+                              "lastScanned": 1700000100,
+                              "media": [
+                                {
+                                  "id": 99,
+                                  "name": "sunset.jpg",
+                                  "metadata": {
+                                    "keywords": ["Vacation", "GoldenHour"],
+                                    "rating": 5,
+                                    "size": {"width": 1600, "height": 1200}
+                                  }
+                                }
+                              ],
+                              "directories": []
+                            }
+                          }
+                        }
+                        """.trimIndent()
+                    }
+                    else -> """{"error": null, "result": {}}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val initialMedia = ApiMedia(
+            id = 99,
+            name = "sunset.jpg",
+            metadata = ApiMediaMetadata(keywords = listOf("Vacation"), rating = 3),
+            parentPath = "Trip"
+        )
+        vm.selectMedia(initialMedia, listOf(initialMedia))
+        assertEquals(0L, vm.mediaReloadVersions.value["Trip/sunset.jpg"] ?: 0L)
+
+        val onSavedCalled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val onDismissCalled = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        composeRule.setContent {
+            androidx.compose.material3.MaterialTheme {
+                com.example.ui.XmpMetadataEditorDialog(
+                    media = initialMedia,
+                    viewModel = vm,
+                    onDismiss = { onDismissCalled.set(true) },
+                    onSaved = { onSavedCalled.set(true) }
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            runCatching {
+                composeRule.onNodeWithTag("xmp_add_tag_input").performScrollTo().assertIsDisplayed()
+                true
+            }.getOrDefault(false)
+        }
+
+        // Change rating to 5 and type a pending tag WITHOUT clicking Done/Add first
+        composeRule.onNodeWithTag("xmp_star_5").performScrollTo().performClick()
+        composeRule.onNodeWithTag("xmp_add_tag_input").performScrollTo().performTextInput("GoldenHour")
+        composeRule.waitForIdle()
+
+        // Clicking Save directly must commit the pending typed tag + rating
+        composeRule.onNodeWithTag("xmp_editor_save_button").assertIsEnabled().performClick()
+
+        try {
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                onSavedCalled.get() && onDismissCalled.get() && galleryDirRequests.isNotEmpty()
+            }
+        } catch (t: Throwable) {
+            throw AssertionError(
+                "Timed out: onSaved=${onSavedCalled.get()}, onDismiss=${onDismissCalled.get()}, " +
+                    "galleryDirRequests=${galleryDirRequests.size}, capturedSaveBody='${capturedSaveBody.get()}', " +
+                    "reloadVersions=${vm.mediaReloadVersions.value}, requests=$allRequests",
+                t
+            )
+        }
+
+        val postBody = capturedSaveBody.get()
+        assertTrue("Save POST must include pending typed tag GoldenHour (body=$postBody)", postBody.contains("GoldenHour"))
+        assertTrue("Save POST must include rating 5 (body=$postBody)", postBody.contains("\"rating\":5"))
+
+        // Reload version bumped so MediaViewerDialog re-fetches image pixels from server
+        assertTrue(
+            "mediaReloadVersions must increment for saved photo",
+            (vm.mediaReloadVersions.value["Trip/sunset.jpg"] ?: 0L) > 0L
+        )
+
+        // Both selectedMedia and activeMediaList are updated immediately with new tags and rating
+        val updatedSelected = vm.selectedMedia.value
+        assertEquals(listOf("Vacation", "GoldenHour"), updatedSelected?.metadata?.keywords)
+        assertEquals(5, updatedSelected?.metadata?.rating)
+        val updatedActive = vm.activeMediaList.value.firstOrNull { it.name == "sunset.jpg" }
+        assertEquals(listOf("Vacation", "GoldenHour"), updatedActive?.metadata?.keywords)
+        assertEquals(5, updatedActive?.metadata?.rating)
+
+        // Parent directory in PiGallery2 DB was force-refreshed without stale klm/kls delta query params
+        val dirReq = galleryDirRequests.first()
+        assertEquals(null, dirReq.url.queryParameter("klm"))
+        assertEquals(null, dirReq.url.queryParameter("kls"))
+        assertTrue(
+            "Directory DB refresh must bypass HTTP cache",
+            dirReq.cacheControl.noCache
+        )
+    }
+
+    @Test
+    fun `parseKnownPeople supports string and object entries and deduplicates case-insensitively`() {
+        val mixed = listOf(
+            "Alice",
+            mapOf("name" to "alice", "count" to 7),
+            mapOf("name" to "Bob", "count" to 3),
+            "  Charlie  ",
+            "",
+            mapOf("name" to "bob", "count" to 1)
+        )
+        val parsed = XmpEditorHelper.parseKnownPeople(mixed)
+        assertEquals(3, parsed.size)
+        assertEquals("alice", parsed[0].name)
+        assertEquals(7, parsed[0].count)
+        assertEquals("Bob", parsed[1].name)
+        assertEquals(3, parsed[1].count)
+        assertEquals("Charlie", parsed[2].name)
+        assertEquals(0, parsed[2].count)
+    }
+
+    @Test
+    fun `parsePhotoFaces unwraps nested faces payload and parseFaceReviewOverview computes fallback totalPending`() {
+        val nestedFacesPayload = mapOf(
+            "faces" to mapOf(
+                "enabled" to true,
+                "status" to "ready",
+                "regions" to listOf(
+                    mapOf("id" to "r1", "name" to "Alice", "x" to 0.5, "y" to 0.5, "w" to 0.2, "h" to 0.2)
+                ),
+                "suggestions" to listOf(
+                    mapOf("id" to "s1", "x" to 0.2, "y" to 0.3, "w" to 0.15, "h" to 0.15, "suggestedName" to "Bob", "confidence" to 0.88),
+                    mapOf("id" to "s1", "x" to 0.2, "y" to 0.3, "w" to 0.15, "h" to 0.15, "suggestedName" to "Bob", "confidence" to 0.88)
+                )
+            )
+        )
+        val faces = XmpEditorHelper.parsePhotoFaces(nestedFacesPayload)
+        assertTrue(faces.enabled)
+        assertEquals(1, faces.regions.size)
+        assertEquals("Alice", faces.regions[0].name)
+        assertEquals(1, faces.suggestions.size)
+        assertEquals("s1", faces.suggestions[0].id)
+
+        val overviewMap = mapOf(
+            "enabled" to true,
+            "status" to "ready",
+            "knownPeople" to listOf("Alice", "Bob"),
+            "people" to listOf(
+                mapOf(
+                    "name" to "Alice",
+                    "items" to listOf(
+                        mapOf("id" to "f1", "relativePath" to "/Trip/a.jpg", "x" to 0.5, "y" to 0.5, "w" to 0.2, "h" to 0.2),
+                        mapOf("id" to "f1", "relativePath" to "/Trip/a.jpg", "x" to 0.5, "y" to 0.5, "w" to 0.2, "h" to 0.2)
+                    )
+                )
+            ),
+            "unknownSingles" to listOf(
+                mapOf("id" to "u1", "relativePath" to "./Trip/b.jpg", "x" to 0.4, "y" to 0.4, "w" to 0.2, "h" to 0.2)
+            )
+        )
+        val overview = XmpEditorHelper.parseFaceReviewOverview(overviewMap)
+        assertEquals(2, overview.totalPending)
+        assertEquals(1, overview.people.first().items.size)
+        assertEquals("Trip/a.jpg", overview.people.first().items.first().relativePath)
+        assertEquals("Trip/b.jpg", overview.unknownSingles.first().relativePath)
+        assertEquals(listOf("Alice", "Bob"), overview.knownPeople.map { it.name })
+    }
+
+    @Test
+    fun `detectCapabilities fast-paths standard endpoint without extra ui-config call`() {
+        val requestedPaths = mutableListOf<String>()
+        api.client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                requestedPaths.add(path)
+                val body = if (path == "/pgapi/extension/xmp/capabilities") {
+                    """{"error": null, "result": {"name": "PiGallery2XMPEditor", "canEdit": true, "minEditRole": 2, "userRole": 4, "maxBatchSize": 250, "faceRecognitionEnabled": true}}"""
+                } else {
+                    """{"error": {"message": "Not found"}}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(if (path == "/pgapi/extension/xmp/capabilities") 200 else 404)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val caps = api.xmpEditorApi.detectCapabilities("https://gallery.example.org", "c=1", "/pgapi")
+        assertTrue(caps.installed)
+        assertTrue(caps.canEdit)
+        assertEquals(250, caps.maxBatchSize)
+        assertEquals(listOf("/pgapi/extension/xmp/capabilities"), requestedPaths)
+    }
+
+    @Test
+    fun `submitFaceReviewDecisions fails on server failure and bumps media reload version on confirm`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = com.example.ui.GalleryViewModel(app)
+        prefs.serverUrl = "https://gallery.example.org"
+        prefs.apiPrefix = "/pgapi"
+        prefs.isLoggedIn = true
+        prefs.cookies = "pigallery2-session=abc"
+        prefs.csrfToken = "csrf-ok"
+        prefs.xmpEditorBasePath = "/pgapi/extension"
+
+        val apiField = com.example.ui.GalleryViewModel::class.java.getDeclaredField("api")
+        apiField.isAccessible = true
+        val api = apiField.get(vm) as PiGalleryApi
+        val clientField = PiGalleryApi::class.java.getDeclaredField("client")
+        clientField.isAccessible = true
+
+        var shouldFail = true
+        val dirRefreshes = java.util.Collections.synchronizedList(mutableListOf<String>())
+        clientField.set(
+            api,
+            OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    val req = chain.request()
+                    val path = req.url.encodedPath
+                    val body = when {
+                        req.method == "POST" && path == "/pgapi/extension/xmp/faces-review/decide" -> {
+                            if (shouldFail) {
+                                """{"error": null, "result": {"confirmed": 0, "dismissed": 0, "failed": 1, "results": [{"error": "Disk read-only"}]}}"""
+                            } else {
+                                """{"error": null, "result": {"confirmed": 1, "dismissed": 0, "failed": 0}}"""
+                            }
+                        }
+                        req.method == "GET" && path.startsWith("/pgapi/gallery/content/Trip") -> {
+                            dirRefreshes.add(path)
+                            """{"error": null, "result": {"directory": {"id": 1, "name": "Trip", "path": ".", "media": [], "directories": []}}}"""
+                        }
+                        else -> """{"error": null, "result": {}}"""
+                    }
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(body.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+                .build()
+        )
+
+        val decision = XmpFaceDecision(
+            id = "face-1",
+            relativePath = "/Trip/portrait.jpg",
+            action = "confirm",
+            name = "Alice"
+        )
+
+        val failedResult = kotlinx.coroutines.runBlocking {
+            vm.submitFaceReviewDecisions(listOf(decision))
+        }
+        assertTrue("Total server failure must return Result.failure", failedResult.isFailure)
+        assertTrue(
+            "Failure message should surface server error detail",
+            failedResult.exceptionOrNull()?.message?.contains("Disk read-only") == true
+        )
+        assertEquals(0L, vm.mediaReloadVersions.value["Trip/portrait.jpg"] ?: 0L)
+
+        shouldFail = false
+        val okResult = kotlinx.coroutines.runBlocking {
+            vm.submitFaceReviewDecisions(listOf(decision))
+        }
+        assertTrue(okResult.isSuccess)
+        assertEquals(1, okResult.getOrNull()?.confirmed)
+        assertTrue(
+            "Confirmed face must bump mediaReloadVersions for affected photo",
+            (vm.mediaReloadVersions.value["Trip/portrait.jpg"] ?: 0L) > 0L
+        )
     }
 }

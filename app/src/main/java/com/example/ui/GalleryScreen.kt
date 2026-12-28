@@ -27,7 +27,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Sort
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
@@ -238,14 +237,6 @@ fun GalleryScreen(
                         ).show()
                     }
                 }
-            }
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        viewModel.smartSearchNoticeEvents.collect { notice ->
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
-                Toast.makeText(context, notice, Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -827,7 +818,6 @@ fun GalleryScreen(
                 canManageAlbums = effectiveCanManageAlbums,
                 onDismissRequest = { showQueryBuilder = false },
                 onSearchApplied = { query ->
-                    viewModel.setSmartSearchModeActive(false)
                     viewModel.updateSearchQueryText(query)
                     viewModel.executeSearch()
                     showQueryBuilder = false
@@ -958,8 +948,6 @@ fun GalleryTabContent(
     val galleryViewMode by viewModel.galleryViewMode.collectAsState()
     val isSearchActive by viewModel.isSearchActive.collectAsState()
     val searchQuery by viewModel.searchQuery.collectAsState()
-    val isSmartSearchEnabled by viewModel.isSmartSearchEnabled.collectAsState()
-    val isSmartSearchModeActive by viewModel.isSmartSearchModeActive.collectAsState()
     val searchSuggestions by viewModel.searchSuggestions.collectAsState()
     val showSearchSuggestions by viewModel.showSearchSuggestions.collectAsState()
     val localSearchHistory by viewModel.localSearchHistory.collectAsState(initial = emptyList())
@@ -1002,11 +990,6 @@ fun GalleryTabContent(
                 searchSuggestions = searchSuggestions,
                 localSearchHistory = localSearchHistory,
                 canManageAlbums = tvCapabilities.canManageAlbums(canManageAlbums),
-                isSmartSearchEnabled = isSmartSearchEnabled,
-                isSmartSearchModeActive = isSmartSearchModeActive,
-                onSmartSearchModeChange = { active ->
-                    viewModel.setSmartSearchModeActive(active)
-                },
                 firstItemFocusRequester = searchSuggestionsFocusRequester,
                 searchFieldFocusRequester = searchFieldFocusRequester,
                 executeSearchFocusRequester = searchQuickActionFocusRequester,
@@ -1188,9 +1171,6 @@ fun SearchSuggestionsOverlay(
     localSearchHistory: List<String>,
     modifier: Modifier = Modifier,
     canManageAlbums: Boolean = false,
-    isSmartSearchEnabled: Boolean = false,
-    isSmartSearchModeActive: Boolean = false,
-    onSmartSearchModeChange: (Boolean) -> Unit = {},
     firstItemFocusRequester: FocusRequester = remember { FocusRequester() },
     searchFieldFocusRequester: FocusRequester = remember { FocusRequester() },
     executeSearchFocusRequester: FocusRequester = remember { FocusRequester() },
@@ -1205,8 +1185,7 @@ fun SearchSuggestionsOverlay(
     val tokens = SearchQueryParser.tokenize(searchQuery)
     val hasListItems = searchSuggestions.isNotEmpty() || localSearchHistory.isNotEmpty()
     val tvCapabilities = rememberTvCapabilities()
-    val effectiveCanManageAlbums = tvCapabilities.canManageAlbums(canManageAlbums) &&
-        !(isSmartSearchEnabled && isSmartSearchModeActive)
+    val effectiveCanManageAlbums = tvCapabilities.canManageAlbums(canManageAlbums)
     val showQuickSearchButton = searchQuery.isNotBlank()
     val listUpTarget = if (showQuickSearchButton) executeSearchFocusRequester else searchFieldFocusRequester
 
@@ -1240,24 +1219,12 @@ fun SearchSuggestionsOverlay(
                             .tvFocus(shape = RoundedCornerShape(20.dp))
                     ) {
                         Icon(
-                            imageVector = if (isSmartSearchEnabled && isSmartSearchModeActive) {
-                                Icons.Default.AutoAwesome
-                            } else {
-                                Icons.Default.Search
-                            },
+                            imageVector = Icons.Default.Search,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            stringResource(
-                                if (isSmartSearchEnabled && isSmartSearchModeActive) {
-                                    R.string.smart_search_mode_chip
-                                } else {
-                                    R.string.search
-                                }
-                            )
-                        )
+                        Text(stringResource(R.string.search))
                     }
                     if (effectiveCanManageAlbums) {
                         FilledTonalButton(

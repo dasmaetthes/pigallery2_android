@@ -573,24 +573,6 @@
     <string name="tv_video_seek_forward_badge">+10s</string>
     <string name="tv_video_restart_badge">0:00</string>
 
-    <!-- Smart Search Extension -->
-    <string name="smart_search_title">Smart Search</string>
-    <string name="smart_search_desc">Search photos using natural language powered by the PiGallery2 Smart Search extension.</string>
-    <string name="smart_search_missing_extension_hint">Missing extension: install pigallery2-smart-search-extension on your PiGallery2 server to enable this feature.</string>
-    <string name="smart_search_admin_required_hint">Admin permission required: Smart Search is restricted to administrators on this server.</string>
-    <string name="smart_search_permission_denied_hint">Insufficient permissions: your account is not allowed to use Smart Search on this server.</string>
-    <string name="smart_search_checking">Checking server for Smart Search extension…</string>
-    <string name="smart_search_recheck">Check</string>
-    <string name="smart_search_recheck_cd">Re-check Smart Search extension availability</string>
-    <string name="smart_search_mode_chip">Smart Search</string>
-    <string name="standard_search_mode_chip">Standard</string>
-    <string name="smart_search_toggle_enable">Switch to Smart Search</string>
-    <string name="smart_search_toggle_disable">Switch to Normal Search</string>
-    <string name="smart_search_placeholder">Describe what you\'re looking for…</string>
-    <string name="smart_search_unavailable_error">Smart Search extension is not installed or enabled on the server.</string>
-    <string name="smart_search_endpoint_unavailable">Smart Search endpoint could not be reached on this server. Try normal search or check extension logs.</string>
-    <string name="smart_search_fallback_notice">Smart Search endpoint unavailable — showing standard search results</string>
-
     <!-- XMP Metadata Editor Extension -->
     <string name="xmp_editor_title">XMP Metadata Editor</string>
     <string name="xmp_editor_desc">Edit tags, ratings, face regions, and review detected faces via the PiGallery2XMPEditor extension.</string>

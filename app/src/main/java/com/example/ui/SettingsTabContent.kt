@@ -23,7 +23,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -959,128 +958,6 @@ fun SettingsTabContent(
                                 checked = peopleFallback,
                                 onCheckedChange = { viewModel.setPeopleFallbackToKeywords(it) }
                             )
-                        }
-
-                        Spacer(modifier = Modifier.height(16.dp))
-                        HorizontalDivider(
-                            thickness = 0.5.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                        )
-                        Spacer(modifier = Modifier.height(16.dp))
-
-                        val smartSearchInstalled by viewModel.isSmartSearchExtensionInstalled.collectAsState()
-                        val smartSearchChecked by viewModel.isSmartSearchExtensionChecked.collectAsState()
-                        val smartSearchCanUse by viewModel.isSmartSearchCanUse.collectAsState()
-                        val smartSearchMinRole by viewModel.smartSearchMinRole.collectAsState()
-                        val smartSearchChecking by viewModel.isSmartSearchChecking.collectAsState()
-                        val smartSearchEnabled by viewModel.isSmartSearchEnabled.collectAsState()
-                        val smartSearchAllowed = smartSearchInstalled && smartSearchCanUse
-                        val canToggleSmartSearch = smartSearchAllowed && !smartSearchChecking
-
-                        LaunchedEffect(Unit) {
-                            if (!smartSearchChecked) {
-                                viewModel.checkSmartSearchExtension()
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 48.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .tvFocus(shape = RoundedCornerShape(12.dp))
-                                .clickable(enabled = canToggleSmartSearch) {
-                                    viewModel.setSmartSearchEnabled(!smartSearchEnabled)
-                                }
-                                .padding(vertical = 4.dp, horizontal = 4.dp)
-                                .testTag("settings_smart_search_row"),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.AutoAwesome,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                        tint = if (smartSearchAllowed) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                                        }
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.smart_search_title),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (smartSearchAllowed) {
-                                            MaterialTheme.colorScheme.onSurface
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
-                                        }
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(2.dp))
-                                val subtitleText = when {
-                                    smartSearchChecking -> stringResource(R.string.smart_search_checking)
-                                    !smartSearchInstalled -> stringResource(R.string.smart_search_missing_extension_hint)
-                                    !smartSearchCanUse && smartSearchMinRole >= com.example.data.UserRoles.ADMIN ->
-                                        stringResource(R.string.smart_search_admin_required_hint)
-                                    !smartSearchCanUse -> stringResource(R.string.smart_search_permission_denied_hint)
-                                    else -> stringResource(R.string.smart_search_desc)
-                                }
-                                val smartSearchHintTag = when {
-                                    !smartSearchChecking && !smartSearchInstalled -> "settings_smart_search_missing_hint"
-                                    !smartSearchChecking && smartSearchInstalled && !smartSearchCanUse ->
-                                        "settings_smart_search_permission_hint"
-                                    else -> null
-                                }
-                                Text(
-                                    text = subtitleText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (!smartSearchChecking && !smartSearchAllowed) {
-                                        MaterialTheme.colorScheme.error
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    modifier = if (smartSearchHintTag != null) {
-                                        Modifier.testTag(smartSearchHintTag)
-                                    } else {
-                                        Modifier
-                                    }
-                                )
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(
-                                    onClick = { viewModel.checkSmartSearchExtension(force = true) },
-                                    enabled = !smartSearchChecking,
-                                    modifier = Modifier
-                                        .tvFocus(shape = CircleShape)
-                                        .testTag("settings_smart_search_recheck_button")
-                                ) {
-                                    if (smartSearchChecking) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(18.dp),
-                                            strokeWidth = 2.dp
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = Icons.Default.Refresh,
-                                            contentDescription = stringResource(R.string.smart_search_recheck_cd),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                                Switch(
-                                    checked = smartSearchEnabled,
-                                    enabled = canToggleSmartSearch,
-                                    onCheckedChange = { viewModel.setSmartSearchEnabled(it) },
-                                    modifier = Modifier.testTag("settings_smart_search_switch")
-                                )
-                            }
                         }
 
                         if (tvCapabilities.allowXmpMetadataEditor) {

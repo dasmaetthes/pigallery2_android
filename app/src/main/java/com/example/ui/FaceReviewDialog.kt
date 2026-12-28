@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -115,8 +115,6 @@ private fun FaceReviewContent(
     fun showToast(message: String, duration: Int = Toast.LENGTH_SHORT) {
         mainHandler.post { Toast.makeText(context, message, duration).show() }
     }
-    val cookies = remember { viewModel.getCookiesHeader() }
-
     var isLoading by remember { mutableStateOf(true) }
     var isBusy by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -134,23 +132,51 @@ private fun FaceReviewContent(
     var isPersonSearchActive by remember { mutableStateOf(false) }
     var personSearchQuery by remember { mutableStateOf("") }
     var madeChanges by remember { mutableStateOf(false) }
+    var loadSeq by remember { mutableIntStateOf(0) }
     val searchFieldFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    val cookies = remember(overview, isLoading) { viewModel.getCookiesHeader() }
+    val mediaReloadVersions by viewModel.mediaReloadVersions.collectAsState()
 
     fun loadOverview(limit: Int = unknownLimit) {
+        val requestSeq = ++loadSeq
         isLoading = true
         errorMessage = null
         scope.launch {
             viewModel.loadFaceReviewOverview(limit = limit)
                 .onSuccess { data ->
+                    if (requestSeq != loadSeq) return@onSuccess
                     overview = data
                     if (data.enabled) {
                         viewModel.updateFaceReviewPendingCount(data.totalPending)
                     }
+                    // Prune stale selections and fall back to Overview if active route emptied after reload
+                    val validIds = buildSet {
+                        data.people.forEach { p -> p.items.forEach { add(it.id) } }
+                        data.unknownClusters.forEach { c -> c.items.forEach { add(it.id) } }
+                        data.unknownSingles.forEach { add(it.id) }
+                    }
+                    selectedIds = selectedIds.intersect(validIds)
+                    fullPhotoItemIds = fullPhotoItemIds.intersect(validIds)
+                    val routeStillValid = when (val r = route) {
+                        FaceReviewRoute.Overview -> true
+                        is FaceReviewRoute.Person -> data.people.any { it.name == r.name && it.items.isNotEmpty() }
+                        is FaceReviewRoute.Cluster -> data.unknownClusters.any { it.clusterId == r.clusterId && it.items.isNotEmpty() }
+                        FaceReviewRoute.Singles -> data.unknownSingles.isNotEmpty()
+                        FaceReviewRoute.AllUnknown -> data.unknownClusters.any { it.items.isNotEmpty() } || data.unknownSingles.isNotEmpty()
+                    }
+                    if (!routeStillValid) {
+                        route = FaceReviewRoute.Overview
+                        selectedIds = emptySet()
+                        fullPhotoItemIds = emptySet()
+                        assignPersonInput = ""
+                        showOtherPersonBar = false
+                    }
                     isLoading = false
                 }
                 .onFailure { err ->
+                    if (requestSeq != loadSeq) return@onFailure
                     errorMessage = err.localizedMessage ?: err.message ?: "Failed to load face review"
                     isLoading = false
                 }
@@ -257,7 +283,7 @@ private fun FaceReviewContent(
         }
     }
 
-    fun applyOptimisticRemoval(decidedItems: List<XmpFaceReviewItem>) {
+    fun applyOptimisticRemoval(decidedItems: List<XmpFaceReviewItem>, confirmedPersonName: String? = null) {
         val current = overview ?: return
         val decidedIdSet = decidedItems.map { it.id }.toSet()
         fun shouldRemove(candidate: XmpFaceReviewItem): Boolean {
@@ -287,11 +313,21 @@ private fun FaceReviewContent(
         val removedUnknown = (prevLoadedUnknown - nextLoadedUnknown).coerceAtLeast(0)
         val nextTotalUnknown = maxOf(nextLoadedUnknown, current.totalUnknownPending - removedUnknown)
 
+        val cleanConfirmed = confirmedPersonName?.trim()?.takeIf { it.isNotEmpty() }
+        val updatedKnownPeople = if (cleanConfirmed != null &&
+            current.knownPeople.none { it.name.equals(cleanConfirmed, ignoreCase = true) }
+        ) {
+            current.knownPeople + XmpKnownPerson(name = cleanConfirmed, count = decidedItems.size)
+        } else {
+            current.knownPeople
+        }
+
         val nextTotalPending = totalMatched + nextTotalUnknown
         overview = current.copy(
             people = updatedPeople,
             unknownClusters = updatedClusters,
             unknownSingles = updatedSingles,
+            knownPeople = updatedKnownPeople,
             totalMatchedPending = totalMatched,
             totalUnknownPending = nextTotalUnknown,
             loadedUnknownPending = nextLoadedUnknown,
@@ -299,6 +335,7 @@ private fun FaceReviewContent(
         )
         viewModel.updateFaceReviewPendingCount(nextTotalPending)
         selectedIds = selectedIds - decidedIdSet
+        fullPhotoItemIds = fullPhotoItemIds - decidedIdSet
         val activeStillHasItems = when (val r = route) {
             FaceReviewRoute.Overview -> true
             is FaceReviewRoute.Person -> updatedPeople.any { it.name == r.name }
@@ -313,12 +350,13 @@ private fun FaceReviewContent(
 
     fun submitDecisions(items: List<XmpFaceReviewItem>, action: String, targetName: String? = null) {
         if (isBusy || items.isEmpty()) return
+        val resolvedTargetName = if (action == "confirm") targetName?.trim()?.takeIf { it.isNotEmpty() } else null
         val decisions = items.map { item ->
             XmpFaceDecision(
                 id = item.id,
                 relativePath = item.relativePath,
                 action = action,
-                name = if (action == "confirm") targetName?.trim()?.takeIf { it.isNotEmpty() } ?: item.suggestedName else null
+                name = if (action == "confirm") resolvedTargetName ?: item.suggestedName else null
             )
         }
         isBusy = true
@@ -328,11 +366,18 @@ private fun FaceReviewContent(
                     isBusy = false
                     madeChanges = true
                     onChangesMade()
-                    applyOptimisticRemoval(items)
-                    showToast(
-                        context.getString(R.string.face_review_decided_summary, res.confirmed, res.dismissed),
-                        Toast.LENGTH_SHORT
-                    )
+                    if (res.failed > 0) {
+                        val baseSummary = context.getString(R.string.face_review_decided_summary, res.confirmed, res.dismissed)
+                        val failNote = res.error?.let { " (${res.failed} failed: $it)" } ?: " (${res.failed} failed)"
+                        showToast(baseSummary + failNote, Toast.LENGTH_LONG)
+                        loadOverview()
+                    } else {
+                        applyOptimisticRemoval(items, confirmedPersonName = resolvedTargetName)
+                        showToast(
+                            context.getString(R.string.face_review_decided_summary, res.confirmed, res.dismissed),
+                            Toast.LENGTH_SHORT
+                        )
+                    }
                 }
                 .onFailure { err ->
                     isBusy = false
@@ -802,6 +847,7 @@ private fun FaceReviewContent(
                                 overview = data,
                                 viewModel = viewModel,
                                 cookies = cookies,
+                                mediaReloadVersions = mediaReloadVersions,
                                 personSearchQuery = personSearchQuery,
                                 onPersonSearchQueryChange = { personSearchQuery = it },
                                 unknownLimit = unknownLimit,
@@ -843,7 +889,9 @@ private fun FaceReviewContent(
                                     activePersonName = null
                                 }
                                 FaceReviewRoute.AllUnknown -> {
-                                    currentItems = data.unknownClusters.flatMap { it.items } + data.unknownSingles
+                                    currentItems = remember(data.unknownClusters, data.unknownSingles) {
+                                        (data.unknownClusters.flatMap { it.items } + data.unknownSingles).distinctBy { it.id }
+                                    }
                                     detailTitle = stringResource(R.string.face_review_all_unknown_title)
                                     isPersonMode = false
                                     activePersonName = null
@@ -868,6 +916,7 @@ private fun FaceReviewContent(
                                 isBusy = isBusy,
                                 viewModel = viewModel,
                                 cookies = cookies,
+                                mediaReloadVersions = mediaReloadVersions,
                                 onToggleItemSelection = { id ->
                                     selectedIds = if (selectedIds.contains(id)) selectedIds - id else selectedIds + id
                                 },
@@ -1100,6 +1149,7 @@ private fun FaceReviewOverviewContent(
     overview: XmpFaceReviewOverview,
     viewModel: GalleryViewModel,
     cookies: String,
+    mediaReloadVersions: Map<String, Long>,
     personSearchQuery: String,
     onPersonSearchQueryChange: (String) -> Unit,
     unknownLimit: Int,
@@ -1112,8 +1162,12 @@ private fun FaceReviewOverviewContent(
 ) {
     val trimmedQuery = personSearchQuery.trim()
     val filteredPeople = remember(overview.people, trimmedQuery) {
-        if (trimmedQuery.isEmpty()) overview.people
-        else overview.people.filter { it.name.contains(trimmedQuery, ignoreCase = true) }
+        val unique = overview.people.distinctBy { it.name }
+        if (trimmedQuery.isEmpty()) unique
+        else unique.filter { it.name.contains(trimmedQuery, ignoreCase = true) }
+    }
+    val uniqueClusters = remember(overview.unknownClusters) {
+        overview.unknownClusters.distinctBy { it.clusterId }
     }
     val isUnknownCapped = overview.loadedUnknownPending > 0 && overview.loadedUnknownPending < overview.totalUnknownPending
 
@@ -1128,7 +1182,7 @@ private fun FaceReviewOverviewContent(
     ) {
         // Section 1: Known people waiting for confirmation
         if (overview.people.isNotEmpty()) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
+            item(span = { GridItemSpan(maxLineSpan) }, key = "known_section_header") {
                 Text(
                     text = stringResource(R.string.face_review_known_section, overview.totalMatchedPending),
                     style = MaterialTheme.typography.titleSmall,
@@ -1137,7 +1191,7 @@ private fun FaceReviewOverviewContent(
                 )
             }
             if (filteredPeople.isEmpty() && trimmedQuery.isNotEmpty()) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
+                item(span = { GridItemSpan(maxLineSpan) }, key = "known_section_empty") {
                     Text(
                         text = stringResource(R.string.face_review_filter_people_empty),
                         style = MaterialTheme.typography.bodyMedium,
@@ -1148,7 +1202,7 @@ private fun FaceReviewOverviewContent(
                     )
                 }
             } else {
-                itemsIndexed(filteredPeople, key = { idx, person -> "person_${person.name}#$idx" }) { _, person ->
+                items(filteredPeople, key = { person -> "person_${person.name}" }) { person ->
                     val sample = person.items.firstOrNull()
                     Card(
                         onClick = { onOpenPerson(person.name) },
@@ -1167,14 +1221,20 @@ private fun FaceReviewOverviewContent(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         if (sample != null) {
+                            val sampleUrl = remember(sample.relativePath) {
+                                viewModel.getXmpPreviewUrl(sample.relativePath)
+                            }
                             FaceCropThumbnail(
-                                imageUrl = viewModel.getXmpPreviewUrl(sample.relativePath),
+                                imageUrl = sampleUrl,
                                 cookies = cookies,
                                 faceX = sample.x,
                                 faceY = sample.y,
                                 faceW = sample.w,
                                 faceH = sample.h,
                                 contentDescription = person.name,
+                                cacheKey = "face_crop_${sample.relativePath}",
+                                reloadVersion = mediaReloadVersions[sample.relativePath] ?: 0L,
+                                maxSizePx = 320,
                                 modifier = Modifier
                                     .size(88.dp)
                                     .clip(CircleShape)
@@ -1250,7 +1310,7 @@ private fun FaceReviewOverviewContent(
                 }
             }
 
-            itemsIndexed(overview.unknownClusters, key = { idx, cluster -> "cluster_${cluster.clusterId}#$idx" }) { _, cluster ->
+            items(uniqueClusters, key = { cluster -> "cluster_${cluster.clusterId}" }) { cluster ->
                 Card(
                     onClick = { onOpenCluster(cluster.clusterId) },
                     shape = RoundedCornerShape(16.dp),
@@ -1270,7 +1330,8 @@ private fun FaceReviewOverviewContent(
                         FaceReviewCollage(
                             items = cluster.items.take(4),
                             viewModel = viewModel,
-                            cookies = cookies
+                            cookies = cookies,
+                            mediaReloadVersions = mediaReloadVersions
                         )
                         Text(
                             text = stringResource(R.string.face_review_unknown_person_n, cluster.clusterId),
@@ -1309,7 +1370,8 @@ private fun FaceReviewOverviewContent(
                             FaceReviewCollage(
                                 items = overview.unknownSingles.take(4),
                                 viewModel = viewModel,
-                                cookies = cookies
+                                cookies = cookies,
+                                mediaReloadVersions = mediaReloadVersions
                             )
                             Text(
                                 text = stringResource(R.string.face_review_singles_title),
@@ -1359,7 +1421,8 @@ private fun FaceReviewOverviewContent(
 private fun FaceReviewCollage(
     items: List<XmpFaceReviewItem>,
     viewModel: GalleryViewModel,
-    cookies: String
+    cookies: String,
+    mediaReloadVersions: Map<String, Long>
 ) {
     Box(
         modifier = Modifier
@@ -1370,14 +1433,18 @@ private fun FaceReviewCollage(
         if (items.size <= 1) {
             val single = items.firstOrNull()
             if (single != null) {
+                val url = remember(single.relativePath) { viewModel.getXmpPreviewUrl(single.relativePath) }
                 FaceCropThumbnail(
-                    imageUrl = viewModel.getXmpPreviewUrl(single.relativePath),
+                    imageUrl = url,
                     cookies = cookies,
                     faceX = single.x,
                     faceY = single.y,
                     faceW = single.w,
                     faceH = single.h,
                     contentDescription = single.fileName,
+                    cacheKey = "face_crop_${single.relativePath}",
+                    reloadVersion = mediaReloadVersions[single.relativePath] ?: 0L,
+                    maxSizePx = 320,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -1391,26 +1458,34 @@ private fun FaceReviewCollage(
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     items.getOrNull(0)?.let { item ->
+                        val url = remember(item.relativePath) { viewModel.getXmpPreviewUrl(item.relativePath) }
                         FaceCropThumbnail(
-                            imageUrl = viewModel.getXmpPreviewUrl(item.relativePath),
+                            imageUrl = url,
                             cookies = cookies,
                             faceX = item.x,
                             faceY = item.y,
                             faceW = item.w,
                             faceH = item.h,
                             contentDescription = item.fileName,
+                            cacheKey = "face_crop_${item.relativePath}",
+                            reloadVersion = mediaReloadVersions[item.relativePath] ?: 0L,
+                            maxSizePx = 320,
                             modifier = Modifier.weight(1f).fillMaxHeight()
                         )
                     }
                     items.getOrNull(1)?.let { item ->
+                        val url = remember(item.relativePath) { viewModel.getXmpPreviewUrl(item.relativePath) }
                         FaceCropThumbnail(
-                            imageUrl = viewModel.getXmpPreviewUrl(item.relativePath),
+                            imageUrl = url,
                             cookies = cookies,
                             faceX = item.x,
                             faceY = item.y,
                             faceW = item.w,
                             faceH = item.h,
                             contentDescription = item.fileName,
+                            cacheKey = "face_crop_${item.relativePath}",
+                            reloadVersion = mediaReloadVersions[item.relativePath] ?: 0L,
+                            maxSizePx = 320,
                             modifier = Modifier.weight(1f).fillMaxHeight()
                         )
                     }
@@ -1421,26 +1496,34 @@ private fun FaceReviewCollage(
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         items.getOrNull(2)?.let { item ->
+                            val url = remember(item.relativePath) { viewModel.getXmpPreviewUrl(item.relativePath) }
                             FaceCropThumbnail(
-                                imageUrl = viewModel.getXmpPreviewUrl(item.relativePath),
+                                imageUrl = url,
                                 cookies = cookies,
                                 faceX = item.x,
                                 faceY = item.y,
                                 faceW = item.w,
                                 faceH = item.h,
                                 contentDescription = item.fileName,
+                                cacheKey = "face_crop_${item.relativePath}",
+                                reloadVersion = mediaReloadVersions[item.relativePath] ?: 0L,
+                                maxSizePx = 320,
                                 modifier = Modifier.weight(1f).fillMaxHeight()
                             )
                         }
                         items.getOrNull(3)?.let { item ->
+                            val url = remember(item.relativePath) { viewModel.getXmpPreviewUrl(item.relativePath) }
                             FaceCropThumbnail(
-                                imageUrl = viewModel.getXmpPreviewUrl(item.relativePath),
+                                imageUrl = url,
                                 cookies = cookies,
                                 faceX = item.x,
                                 faceY = item.y,
                                 faceW = item.w,
                                 faceH = item.h,
                                 contentDescription = item.fileName,
+                                cacheKey = "face_crop_${item.relativePath}",
+                                reloadVersion = mediaReloadVersions[item.relativePath] ?: 0L,
+                                maxSizePx = 320,
                                 modifier = Modifier.weight(1f).fillMaxHeight()
                             )
                         } ?: Spacer(modifier = Modifier.weight(1f))
@@ -1465,6 +1548,7 @@ private fun FaceReviewDetailContent(
     isBusy: Boolean,
     viewModel: GalleryViewModel,
     cookies: String,
+    mediaReloadVersions: Map<String, Long>,
     onToggleItemSelection: (String) -> Unit,
     onSelectAll: () -> Unit,
     onClearSelection: () -> Unit,
@@ -1632,6 +1716,8 @@ private fun FaceReviewDetailContent(
                         }
                     }
                 } else {
+                    val canAssign = !isBusy && selectedCount > 0 && assignPersonInput.isNotBlank()
+                    val canDismiss = !isBusy && selectedCount > 0
                     XmpAutocompleteField(
                         query = assignPersonInput,
                         onQueryChange = onAssignPersonInputChange,
@@ -1645,30 +1731,44 @@ private fun FaceReviewDetailContent(
                         placeholder = stringResource(R.string.xmp_face_person_placeholder),
                         inputTestTag = "face_review_assign_person_input",
                         enabled = !isBusy,
-                        onSubmitRaw = { onAssignSelectedToPerson(assignPersonInput) }
+                        onSubmitRaw = { onAssignSelectedToPerson(assignPersonInput) },
+                        rowTestTag = "face_review_unknown_actions_row",
+                        trailingRowContent = {
+                            FilledIconButton(
+                                onClick = { onAssignSelectedToPerson(assignPersonInput) },
+                                enabled = canAssign,
+                                modifier = Modifier.testTag("face_review_assign_confirm_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = stringResource(R.string.face_review_assign_confirm),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            OutlinedIconButton(
+                                onClick = onDismissSelected,
+                                enabled = canDismiss,
+                                colors = IconButtonDefaults.outlinedIconButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.error
+                                ),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (canDismiss) {
+                                        MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+                                    }
+                                ),
+                                modifier = Modifier.testTag("face_review_dismiss_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = stringResource(R.string.face_review_dismiss),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
                     )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Button(
-                            onClick = { onAssignSelectedToPerson(assignPersonInput) },
-                            enabled = !isBusy && selectedCount > 0 && assignPersonInput.isNotBlank(),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("face_review_assign_confirm_button")
-                        ) {
-                            Text(stringResource(R.string.face_review_assign_confirm), maxLines = 1)
-                        }
-                        OutlinedButton(
-                            onClick = onDismissSelected,
-                            enabled = !isBusy && selectedCount > 0,
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                            modifier = Modifier.testTag("face_review_dismiss_button")
-                        ) {
-                            Text(stringResource(R.string.face_review_dismiss))
-                        }
-                    }
                 }
             }
         }
@@ -1684,7 +1784,7 @@ private fun FaceReviewDetailContent(
                 .fillMaxWidth()
                 .testTag("face_review_detail_grid")
         ) {
-            itemsIndexed(items, key = { idx, item -> "${item.id}#$idx" }) { _, item ->
+            items(items, key = { item -> item.id }) { item ->
                 val isSelected = selectedIds.contains(item.id)
                 val showFull = fullPhotoItemIds.contains(item.id)
                 val previewUrl = remember(item.relativePath) {
@@ -1719,6 +1819,9 @@ private fun FaceReviewDetailContent(
                                 faceH = item.h,
                                 showFullPhoto = showFull,
                                 contentDescription = item.fileName,
+                                cacheKey = "face_crop_${item.relativePath}",
+                                reloadVersion = mediaReloadVersions[item.relativePath] ?: 0L,
+                                maxSizePx = 640,
                                 modifier = Modifier.fillMaxSize()
                             )
 

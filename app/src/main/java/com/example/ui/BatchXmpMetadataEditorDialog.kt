@@ -74,10 +74,13 @@ fun BatchXmpMetadataEditorDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val cookies = remember { viewModel.getCookiesHeader() }
     val lastFivePref by viewModel.xmpEditorLastFiveTags.collectAsState()
+    val mediaReloadVersions by viewModel.mediaReloadVersions.collectAsState()
 
-    var selectedItems by remember(initialMedia) {
+    val initialMediaKey = remember(initialMedia) {
+        initialMedia.map { viewModel.getXmpRelativePath(it) }
+    }
+    var selectedItems by remember(initialMediaKey) {
         mutableStateOf(initialMedia.distinctBy { viewModel.getXmpRelativePath(it) })
     }
     var taxonomy by remember { mutableStateOf(XmpTaxonomy()) }
@@ -92,6 +95,7 @@ fun BatchXmpMetadataEditorDialog(
 
     var isSaving by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    val cookies = remember(isSaving) { viewModel.getCookiesHeader() }
 
     val tagCounts = remember(selectedItems) {
         val counts = linkedMapOf<String, Pair<String, Int>>()
@@ -162,7 +166,7 @@ fun BatchXmpMetadataEditorDialog(
         XmpEditorHelper.mergeLastFive(lastFivePref, taxonomy.lastFive)
     }
 
-    val hasActionableChanges = addTags.isNotEmpty() || removeTags.isNotEmpty() || ratingMode != BatchRatingMode.KEEP
+    val hasActionableChanges = addTags.isNotEmpty() || removeTags.isNotEmpty() || ratingMode != BatchRatingMode.KEEP || addTagInput.isNotBlank()
 
     LaunchedEffect(Unit) {
         viewModel.loadXmpTaxonomy().onSuccess { tax ->
@@ -201,7 +205,21 @@ fun BatchXmpMetadataEditorDialog(
 
     fun performBatchSave() {
         if (isSaving) return
-        if (!hasActionableChanges) {
+        var effectiveAddTags = addTags
+        var effectiveRemoveTags = removeTags
+        val pendingAdd = XmpEditorHelper.normalizeTag(addTagInput, delimiter)
+        if (pendingAdd.isNotEmpty()) {
+            effectiveRemoveTags = effectiveRemoveTags.filterNot { it.equals(pendingAdd, ignoreCase = true) }
+            val origCount = tagCounts[pendingAdd.lowercase()]?.second ?: 0
+            if (origCount < selectedItems.size && !effectiveAddTags.any { it.equals(pendingAdd, ignoreCase = true) }) {
+                effectiveAddTags = effectiveAddTags + pendingAdd
+            }
+            addTags = effectiveAddTags
+            removeTags = effectiveRemoveTags
+            addTagInput = ""
+        }
+        val effectiveHasChanges = effectiveAddTags.isNotEmpty() || effectiveRemoveTags.isNotEmpty() || ratingMode != BatchRatingMode.KEEP
+        if (!effectiveHasChanges) {
             errorMessage = context.getString(R.string.xmp_batch_empty_changes)
             return
         }
@@ -220,9 +238,9 @@ fun BatchXmpMetadataEditorDialog(
         scope.launch {
             val result = viewModel.saveBatchXmpMetadata(
                 items = relativePaths,
-                addTags = addTags,
-                removeTags = removeTags,
-                newlyAdded = addTags,
+                addTags = effectiveAddTags,
+                removeTags = effectiveRemoveTags,
+                newlyAdded = effectiveAddTags,
                 rating = ratingParam
             )
             isSaving = false
@@ -232,7 +250,9 @@ fun BatchXmpMetadataEditorDialog(
                 } else {
                     context.getString(R.string.xmp_batch_saved_summary, res.saved, relativePaths.size)
                 }
-                Toast.makeText(context, summary, Toast.LENGTH_SHORT).show()
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    Toast.makeText(context, summary, Toast.LENGTH_SHORT).show()
+                }
                 onSaved()
                 onDismiss()
             }.onFailure { err ->
@@ -252,7 +272,7 @@ fun BatchXmpMetadataEditorDialog(
                 .fillMaxSize()
                 .testTag("batch_xmp_metadata_editor_dialog"),
             containerColor = MaterialTheme.colorScheme.surface,
-            contentWindowInsets = WindowInsets.systemBars,
+            contentWindowInsets = WindowInsets(0),
             topBar = {
                 Column {
                     TopAppBar(
@@ -278,6 +298,9 @@ fun BatchXmpMetadataEditorDialog(
                         },
                         colors = TopAppBarDefaults.topAppBarColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        ),
+                        windowInsets = TopAppBarDefaults.windowInsets.union(
+                            WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)
                         )
                     )
                     HorizontalDivider(
@@ -368,13 +391,16 @@ fun BatchXmpMetadataEditorDialog(
                                     items = selectedItems,
                                     key = { viewModel.getXmpRelativePath(it) }
                                 ) { media ->
+                                    val relPath = remember(media) { viewModel.getXmpRelativePath(media) }
+                                    val reloadVer = mediaReloadVersions[relPath] ?: 0L
                                     val thumbUrl = remember(media.id, media.parentPath, media.name) {
                                         viewModel.getThumbnailUrl(media)
                                     }
                                     val req = rememberAuthenticatedImageRequest(
                                         url = thumbUrl,
                                         cookies = cookies,
-                                        cacheKey = "thumb_${media.id}_${media.name}"
+                                        cacheKey = "thumb_${media.id}_${media.name}",
+                                        reloadVersion = reloadVer
                                     )
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
@@ -642,6 +668,9 @@ fun BatchXmpMetadataEditorDialog(
                     }
                 }
 
+                val compactScrollState = rememberScrollState()
+                val wideSelectionScrollState = rememberScrollState()
+                val wideEditScrollState = rememberScrollState()
                 if (isWide) {
                     Row(
                         modifier = Modifier
@@ -652,20 +681,21 @@ fun BatchXmpMetadataEditorDialog(
                         selectionCard(
                             Modifier
                                 .weight(1f)
-                                .verticalScroll(rememberScrollState())
+                                .verticalScroll(wideSelectionScrollState)
                         )
                         editPane(
                             Modifier
                                 .weight(1.1f)
                                 .fillMaxHeight()
-                                .verticalScroll(rememberScrollState())
+                                .verticalScroll(wideEditScrollState)
                         )
                     }
                 } else {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
+                            .verticalScroll(compactScrollState)
+                            .testTag("batch_xmp_scroll_container")
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
@@ -753,6 +783,7 @@ private fun BatchTagPillsFlow(
                 // Partial tag (present in some selected images, not all): distinct amber color + dotted/dashed border
                 val borderColor = XmpSuggestionAmberColor
                 val fillColor = XmpSuggestionAmberColor.copy(alpha = 0.14f)
+                val partialDashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(10f, 6f), 0f) }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -773,7 +804,7 @@ private fun BatchTagPillsFlow(
                                 cornerRadius = CornerRadius(r, r),
                                 style = Stroke(
                                     width = strokePx,
-                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 6f), 0f)
+                                    pathEffect = partialDashEffect
                                 )
                             )
                         }

@@ -610,20 +610,6 @@ private fun TvPlaybackAndGallerySettings(viewModel: GalleryViewModel) {
     val slideDuration by viewModel.slideshowDuration.collectAsState()
     val daysRange by viewModel.rediscoverDays.collectAsState()
     val peopleFallback by viewModel.peopleFallbackToKeywords.collectAsState()
-    val smartSearchInstalled by viewModel.isSmartSearchExtensionInstalled.collectAsState()
-    val smartSearchChecked by viewModel.isSmartSearchExtensionChecked.collectAsState()
-    val smartSearchCanUse by viewModel.isSmartSearchCanUse.collectAsState()
-    val smartSearchMinRole by viewModel.smartSearchMinRole.collectAsState()
-    val smartSearchChecking by viewModel.isSmartSearchChecking.collectAsState()
-    val smartSearchEnabled by viewModel.isSmartSearchEnabled.collectAsState()
-    val smartSearchAllowed = smartSearchInstalled && smartSearchCanUse
-    val canToggleSmartSearch = smartSearchAllowed && !smartSearchChecking
-
-    LaunchedEffect(Unit) {
-        if (!smartSearchChecked) {
-            viewModel.checkSmartSearchExtension()
-        }
-    }
 
     TvSettingsCard(modifier = Modifier.testTag("tv_settings_playback_card")) {
         TvSettingsSectionHeader(title = stringResource(R.string.tv_settings_category_playback))
@@ -664,49 +650,6 @@ private fun TvPlaybackAndGallerySettings(viewModel: GalleryViewModel) {
             description = stringResource(R.string.keyword_fallback_persons_desc),
             checked = peopleFallback,
             onCheckedChange = { viewModel.setPeopleFallbackToKeywords(it) }
-        )
-
-        TvSettingsDivider()
-
-        val smartSearchDesc = when {
-            smartSearchChecking -> stringResource(R.string.smart_search_checking)
-            !smartSearchInstalled -> stringResource(R.string.smart_search_missing_extension_hint)
-            !smartSearchCanUse && smartSearchMinRole >= com.example.data.UserRoles.ADMIN ->
-                stringResource(R.string.smart_search_admin_required_hint)
-            !smartSearchCanUse -> stringResource(R.string.smart_search_permission_denied_hint)
-            else -> stringResource(R.string.smart_search_desc)
-        }
-        TvSettingsToggleRow(
-            title = stringResource(R.string.smart_search_title),
-            description = smartSearchDesc,
-            checked = smartSearchEnabled,
-            enabled = canToggleSmartSearch,
-            isErrorDescription = !smartSearchChecking && !smartSearchAllowed,
-            rowTestTag = "settings_smart_search_row",
-            switchTestTag = "settings_smart_search_switch",
-            trailingAction = {
-                IconButton(
-                    onClick = { viewModel.checkSmartSearchExtension(force = true) },
-                    enabled = !smartSearchChecking,
-                    modifier = Modifier
-                        .tvFocus(shape = CircleShape)
-                        .testTag("settings_smart_search_recheck_button")
-                ) {
-                    if (smartSearchChecking) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = stringResource(R.string.smart_search_recheck_cd),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            },
-            onCheckedChange = { viewModel.setSmartSearchEnabled(it) }
         )
     }
 }

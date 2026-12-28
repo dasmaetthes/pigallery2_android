@@ -265,6 +265,7 @@ fun MediaViewerDialog(
     val isXmpEditorEnabled by viewModel.isXmpEditorEnabled.collectAsState()
     val effectiveXmpEditorEnabled = tvCapabilities.canUseXmpMetadataEditor(isXmpEditorEnabled)
     var showXmpMetadataEditor by remember { mutableStateOf(false) }
+    val mediaReloadVersions by viewModel.mediaReloadVersions.collectAsState()
 
     // Intelligent Behavior-Analyzing Preloader
     var previousPage by remember { mutableIntStateOf(initialIndex) }
@@ -561,9 +562,9 @@ fun MediaViewerDialog(
     var sidePanelFocused by remember { mutableStateOf(false) }
     val isControlsFocused = topBarFocused || bottomBarFocused || showMoreMenu
 
-    // Auto-hide bars after 4 seconds of inactivity
-    LaunchedEffect(showBars, isSlideshowPlaying, interactionCount, isControlsFocused) {
-        if (showBars && !isSlideshowPlaying && !isControlsFocused) {
+    // Auto-hide bars after 4 seconds of inactivity (paused while metadata editor is open)
+    LaunchedEffect(showBars, isSlideshowPlaying, interactionCount, isControlsFocused, showXmpMetadataEditor) {
+        if (showBars && !isSlideshowPlaying && !isControlsFocused && !showXmpMetadataEditor) {
             kotlinx.coroutines.delay(4000)
             showBars = false
         }
@@ -960,6 +961,7 @@ fun MediaViewerDialog(
                     HorizontalPager(
                         state = pagerState,
                         beyondViewportPageCount = 1,
+                        userScrollEnabled = !showXmpMetadataEditor,
                         key = { page ->
                             val m = mediaList.getOrNull(page)
                             if (m != null) "${m.id ?: m.name}_${m.parentPath ?: ""}_$page" else page
@@ -968,6 +970,8 @@ fun MediaViewerDialog(
                     ) { page ->
                         val pageMedia = mediaList.getOrNull(page) ?: return@HorizontalPager
                         val pageRotation = rotationMap[page] ?: 0f
+                        val pageRelPath = remember(pageMedia) { viewModel.getXmpRelativePath(pageMedia) }
+                        val pageReloadVersion = mediaReloadVersions[pageRelPath] ?: 0L
                         MediaViewerItem(
                             media = pageMedia,
                             viewModel = viewModel,
@@ -985,6 +989,7 @@ fun MediaViewerDialog(
                                 showBars = !showBars
                             },
                             showBars = showBars,
+                            reloadVersion = pageReloadVersion,
                             onVideoPrepared = { duration, controller ->
                                 preparedVideoPlayers[page] = controller
                                 if (duration > 0) {
@@ -1664,7 +1669,11 @@ fun MediaViewerDialog(
             XmpMetadataEditorDialog(
                 media = currentMedia,
                 viewModel = viewModel,
-                onDismiss = { showXmpMetadataEditor = false }
+                onDismiss = { showXmpMetadataEditor = false },
+                onSaved = {
+                    val relPath = viewModel.getXmpRelativePath(currentMedia)
+                    viewModel.invalidateAndReloadMedia(listOf(relPath))
+                }
             )
         }
     }
@@ -1754,7 +1763,8 @@ fun MetadataContent(
     val gps = media.metadata?.gps
     val keywords = media.metadata?.keywords?.distinct().orEmpty()
     val faceNames = media.metadata?.faces?.mapNotNull { it.name }?.filter { it.isNotBlank() }.orEmpty()
-    val hasTagsOrPeople = keywords.isNotEmpty() || faceNames.isNotEmpty()
+    val mediaRating = media.metadata?.rating?.takeIf { it in 1..5 }
+    val hasTagsOrPeople = keywords.isNotEmpty() || faceNames.isNotEmpty() || mediaRating != null
 
     val isLastFileSection = !hasCameraDetails && gps == null && !hasTagsOrPeople
     val isLastCameraSection = hasCameraDetails && gps == null && !hasTagsOrPeople
@@ -1937,6 +1947,14 @@ fun MetadataContent(
                     scrollState = scrollState,
                     onNavigateBackToMedia = onNavigateBackToMedia
                 ) {
+                    if (mediaRating != null) {
+                        val starsText = buildString {
+                            repeat(mediaRating) { append("★") }
+                            repeat(5 - mediaRating) { append("☆") }
+                            append(" ($mediaRating/5)")
+                        }
+                        MetadataRow(icon = Icons.Outlined.StarOutline, label = stringResource(R.string.xmp_rating_label), value = starsText)
+                    }
                     if (keywords.isNotEmpty()) {
                         MetadataRow(icon = Icons.AutoMirrored.Outlined.Label, label = stringResource(R.string.meta_keywords), value = keywords.joinToString(", "))
                     }
@@ -2068,6 +2086,7 @@ fun MediaViewerItem(
     onVideoCompletion: () -> Unit,
     onToggleBars: () -> Unit,
     showBars: Boolean,
+    reloadVersion: Long = 0L,
     onVideoPrepared: (duration: Int, controller: VideoPlayerController) -> Unit,
     onDisposeVideo: (() -> Unit)? = null
 ) {
@@ -2335,10 +2354,10 @@ fun MediaViewerItem(
             val preloadUrl = viewModel.getPreloadMediaUrl(media)
             val thumbnailUrl = viewModel.getThumbnailUrl(media)
 
-            var isThumbnailLoaded by remember(media.id) { mutableStateOf(false) }
-            var isPreloadLoaded by remember(media.id) { mutableStateOf(false) }
-            var isFullImageLoaded by remember(media.id) { mutableStateOf(false) }
-            var shouldLoadFullImage by remember(media.id) { mutableStateOf(false) }
+            var isThumbnailLoaded by remember(media.id, reloadVersion) { mutableStateOf(false) }
+            var isPreloadLoaded by remember(media.id, reloadVersion) { mutableStateOf(false) }
+            var isFullImageLoaded by remember(media.id, reloadVersion) { mutableStateOf(false) }
+            var shouldLoadFullImage by remember(media.id, reloadVersion) { mutableStateOf(reloadVersion > 0L) }
 
             val displayMetrics = LocalContext.current.resources.displayMetrics
             val maxScreenDim = maxOf(displayMetrics.widthPixels, displayMetrics.heightPixels)
@@ -2349,28 +2368,38 @@ fun MediaViewerItem(
             }
 
             // Step 1: Minimum thumbnail request (always loaded as baseline, instant from disk cache or small network fetch)
-            val thumbnailRequest = remember(thumbnailUrl, cookies) {
+            val thumbnailRequest = remember(thumbnailUrl, cookies, reloadVersion) {
                 ImageRequest.Builder(context)
                     .data(thumbnailUrl)
                     .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
-                    .diskCachePolicy(coil.request.CachePolicy.ENABLED)
+                    .diskCachePolicy(if (reloadVersion > 0L) coil.request.CachePolicy.WRITE_ONLY else coil.request.CachePolicy.ENABLED)
                     .networkCachePolicy(coil.request.CachePolicy.ENABLED)
                     .apply {
+                        if (reloadVersion > 0L) {
+                            memoryCacheKey("${thumbnailUrl}_v$reloadVersion")
+                            diskCacheKey("${thumbnailUrl}_v$reloadVersion")
+                            setHeader("Cache-Control", "no-cache")
+                        }
                         if (cookies.isNotEmpty()) addHeader("Cookie", cookies)
                     }
                     .build()
             }
 
             // Step 2: Preload image request (loaded on top of thumbnail)
-            val preloadRequest = remember(preloadUrl, cookies) {
+            val preloadRequest = remember(preloadUrl, cookies, reloadVersion) {
                 if (!preloadUrl.isNullOrBlank() && preloadUrl != thumbnailUrl) {
                     ImageRequest.Builder(context)
                         .data(preloadUrl)
                         .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
-                        .diskCachePolicy(coil.request.CachePolicy.ENABLED)
+                        .diskCachePolicy(if (reloadVersion > 0L) coil.request.CachePolicy.WRITE_ONLY else coil.request.CachePolicy.ENABLED)
                         .networkCachePolicy(coil.request.CachePolicy.ENABLED)
                         .crossfade(150)
                         .apply {
+                            if (reloadVersion > 0L) {
+                                memoryCacheKey("${preloadUrl}_v$reloadVersion")
+                                diskCacheKey("${preloadUrl}_v$reloadVersion")
+                                setHeader("Cache-Control", "no-cache")
+                            }
                             if (cookies.isNotEmpty()) addHeader("Cookie", cookies)
                         }
                         .build()
@@ -2381,10 +2410,10 @@ fun MediaViewerItem(
             // 1. Minimum thumbnail always loads immediately.
             // 2. Preload loads immediately.
             // 3. Full image triggers when this page is the current active page,
-            //    after preload has loaded (or timeout), or if user zooms.
-            LaunchedEffect(isCurrentPage, isPreloadLoaded, scale) {
+            //    after preload has loaded (or timeout), or if user zooms / after metadata save reload.
+            LaunchedEffect(isCurrentPage, isPreloadLoaded, scale, reloadVersion) {
                 if (isCurrentPage) {
-                    if (scale > 1f || preloadRequest == null) {
+                    if (scale > 1f || preloadRequest == null || reloadVersion > 0L) {
                         shouldLoadFullImage = true
                     } else if (isPreloadLoaded) {
                         shouldLoadFullImage = true
@@ -2404,16 +2433,21 @@ fun MediaViewerItem(
             }
 
             // Step 3: Full image request
-            val fullImageRequest = remember(originalUrl, cookies, safeMaxDimension) {
+            val fullImageRequest = remember(originalUrl, cookies, safeMaxDimension, reloadVersion) {
                 ImageRequest.Builder(context)
                     .data(originalUrl)
                     .size(safeMaxDimension, safeMaxDimension)
                     .precision(coil.size.Precision.INEXACT)
                     .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
-                    .diskCachePolicy(coil.request.CachePolicy.ENABLED)
+                    .diskCachePolicy(if (reloadVersion > 0L) coil.request.CachePolicy.WRITE_ONLY else coil.request.CachePolicy.ENABLED)
                     .networkCachePolicy(coil.request.CachePolicy.ENABLED)
                     .crossfade(150)
                     .apply {
+                        if (reloadVersion > 0L) {
+                            memoryCacheKey("${originalUrl}_v$reloadVersion")
+                            diskCacheKey("${originalUrl}_v$reloadVersion")
+                            setHeader("Cache-Control", "no-cache")
+                        }
                         if (cookies.isNotEmpty()) addHeader("Cookie", cookies)
                     }
                     .build()

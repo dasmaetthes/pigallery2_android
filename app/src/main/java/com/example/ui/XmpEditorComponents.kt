@@ -113,18 +113,25 @@ internal fun FullScreenModalDialog(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        event.changes.forEach { it.consume() }
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Background input shield placed BEHIND content() as a sibling rather than an ancestor.
+        // Consuming pointer events on an ancestor Box cancels child IconButton/clickable taps
+        // whenever a finger micro-move (ACTION_MOVE) occurs between DOWN and UP during
+        // waitForUpOrCancellation(). As a sibling behind content(), interactive controls handle
+        // pointer events reliably while empty-area touches are still absorbed before reaching
+        // underlying screens.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            event.changes.forEach { it.consume() }
+                        }
                     }
                 }
-            }
-    ) {
+        )
         content()
     }
 }
@@ -134,22 +141,31 @@ internal fun rememberAuthenticatedImageRequest(
     url: String,
     cookies: String,
     cacheKey: String? = null,
-    placeholderMemoryCacheKey: String? = null
+    placeholderMemoryCacheKey: String? = null,
+    reloadVersion: Long = 0L
 ): ImageRequest {
     val context = LocalContext.current
-    return remember(url, cookies, cacheKey, placeholderMemoryCacheKey) {
+    return remember(url, cookies, cacheKey, placeholderMemoryCacheKey, reloadVersion) {
+        val effectiveCacheKey = when {
+            reloadVersion > 0L && !cacheKey.isNullOrBlank() -> "${cacheKey}_v$reloadVersion"
+            reloadVersion > 0L -> "${url}_v$reloadVersion"
+            else -> cacheKey
+        }
         ImageRequest.Builder(context)
             .data(url)
             .memoryCachePolicy(CachePolicy.ENABLED)
-            .diskCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(if (reloadVersion > 0L) CachePolicy.WRITE_ONLY else CachePolicy.ENABLED)
             .networkCachePolicy(CachePolicy.ENABLED)
             .apply {
-                if (!cacheKey.isNullOrBlank()) {
-                    memoryCacheKey(cacheKey)
-                    diskCacheKey(cacheKey)
+                if (!effectiveCacheKey.isNullOrBlank()) {
+                    memoryCacheKey(effectiveCacheKey)
+                    diskCacheKey(effectiveCacheKey)
                 }
-                if (!placeholderMemoryCacheKey.isNullOrBlank()) {
+                if (reloadVersion == 0L && !placeholderMemoryCacheKey.isNullOrBlank()) {
                     placeholderMemoryCacheKey(placeholderMemoryCacheKey)
+                }
+                if (reloadVersion > 0L) {
+                    setHeader("Cache-Control", "no-cache")
                 }
                 if (cookies.isNotEmpty()) {
                     setHeader("Cookie", cookies)
@@ -175,11 +191,41 @@ fun FaceCropThumbnail(
     modifier: Modifier = Modifier,
     showFullPhoto: Boolean = false,
     fillFaceFraction: Float = 0.56f,
-    boxColor: Color = XmpSuggestionAmberColor
+    boxColor: Color = XmpSuggestionAmberColor,
+    cacheKey: String? = null,
+    reloadVersion: Long = 0L,
+    maxSizePx: Int = 640
 ) {
+    val context = LocalContext.current
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
-    var intrinsicSize by remember { mutableStateOf<Size?>(null) }
-    val request = rememberAuthenticatedImageRequest(url = imageUrl, cookies = cookies)
+    var intrinsicSize by remember(imageUrl, reloadVersion) { mutableStateOf<Size?>(null) }
+    val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f) }
+    val request = remember(imageUrl, cookies, cacheKey, reloadVersion, maxSizePx) {
+        val baseKey = cacheKey?.takeIf { it.isNotBlank() } ?: imageUrl.takeIf { it.isNotBlank() }
+        val effectiveCacheKey = when {
+            baseKey == null -> null
+            reloadVersion > 0L -> "${baseKey}_v${reloadVersion}_s${maxSizePx}"
+            else -> "${baseKey}_s${maxSizePx}"
+        }
+        ImageRequest.Builder(context)
+            .data(imageUrl)
+            .crossfade(false)
+            .size(maxSizePx, maxSizePx)
+            .scale(coil.size.Scale.FIT)
+            .apply {
+                if (!effectiveCacheKey.isNullOrBlank()) {
+                    memoryCacheKey(effectiveCacheKey)
+                    diskCacheKey(effectiveCacheKey)
+                }
+                if (reloadVersion > 0L) {
+                    setHeader("Cache-Control", "no-cache")
+                }
+                if (cookies.isNotEmpty()) {
+                    setHeader("Cookie", cookies)
+                }
+            }
+            .build()
+    }
 
     Box(
         modifier = modifier
@@ -265,7 +311,7 @@ fun FaceCropThumbnail(
                     size = Size(bw, bh),
                     style = Stroke(
                         width = 2.5.dp.toPx(),
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
+                        pathEffect = dashEffect
                     )
                 )
             }
@@ -352,48 +398,65 @@ fun XmpAutocompleteField(
     modifier: Modifier = Modifier,
     inputTestTag: String = "xmp_autocomplete_input",
     enabled: Boolean = true,
-    onSubmitRaw: (() -> Unit)? = null
+    onSubmitRaw: (() -> Unit)? = null,
+    rowTestTag: String? = null,
+    trailingRowContent: (@Composable RowScope.() -> Unit)? = null
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
-        OutlinedTextField(
-            value = query,
-            onValueChange = onQueryChange,
-            enabled = enabled,
-            singleLine = true,
-            placeholder = {
-                Text(
-                    text = placeholder,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            },
-            trailingIcon = {
-                if (query.isNotEmpty()) {
-                    IconButton(onClick = { onQueryChange("") }) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = stringResource(R.string.cancel),
-                            modifier = Modifier.size(18.dp)
-                        )
+        val textField: @Composable (Modifier) -> Unit = { fieldModifier ->
+            OutlinedTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                enabled = enabled,
+                singleLine = true,
+                placeholder = {
+                    Text(
+                        text = placeholder,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { onQueryChange("") }) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = stringResource(R.string.cancel),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
-                }
-            },
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(
-                onDone = {
-                    val first = options.firstOrNull()
-                    if (first != null) {
-                        onSelect(first)
-                    } else {
-                        onSubmitRaw?.invoke()
+                },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        val first = options.firstOrNull()
+                        if (first != null) {
+                            onSelect(first)
+                        } else {
+                            onSubmitRaw?.invoke()
+                        }
                     }
-                }
-            ),
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag(inputTestTag)
-        )
+                ),
+                shape = RoundedCornerShape(14.dp),
+                modifier = fieldModifier.testTag(inputTestTag)
+            )
+        }
+
+        if (trailingRowContent != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (rowTestTag != null) Modifier.testTag(rowTestTag) else Modifier),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                textField(Modifier.weight(1f))
+                trailingRowContent()
+            }
+        } else {
+            textField(Modifier.fillMaxWidth())
+        }
 
         if (options.isNotEmpty() && enabled) {
             Surface(
@@ -406,10 +469,7 @@ fun XmpAutocompleteField(
                     .padding(top = 4.dp)
             ) {
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 220.dp)
-                        .verticalScroll(rememberScrollState())
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     options.take(6).forEachIndexed { idx, opt ->
                         if (idx > 0) {
