@@ -331,6 +331,9 @@
     <string name="view">Вигляд</string>
     <string name="show_folder_item_count">Показувати кількість елементів у теках</string>
     <string name="show_folder_item_count_desc">Відображати кількість медіа під підтеками</string>
+    <string name="show_tag_badge">Показувати значок тегів</string>
+    <string name="show_tag_badge_desc">Показувати маленький значок тегу у верхньому лівому куті фото та відео з тегами</string>
+    <string name="has_tags_cd">Має теги</string>
     <string name="max_brightness">Максимальна яскравість</string>
     <string name="max_brightness_desc" formatted="false">Перевизначити системну яскравість і встановити 100%</string>
     <string name="items_per_row_portrait">Елементів у рядку (портрет)</string>
@@ -582,7 +585,7 @@
     <string name="xmp_editor_checking">Перевірка наявності розширення PiGallery2XMPEditor…</string>
     <string name="xmp_editor_recheck_cd">Повторно перевірити наявність розширення PiGallery2XMPEditor</string>
     <string name="edit_metadata">Редагувати метадані</string>
-    <string name="batch_edit_metadata">Пакетне редагування метаданих</string>
+    <string name="batch_edit_metadata">Редагувати метадані</string>
     <string name="face_check_title">Перевірка облич</string>
     <string name="face_review_title">Перевірка облич</string>
     <string name="xmp_loading_metadata">Завантаження метаданих…</string>
@@ -609,9 +612,12 @@
     <string name="xmp_create_new_tag">+ Створити новий: «%1$s»</string>
     <string name="xmp_last_five_label">Останні 5</string>
     <string name="xmp_unsaved_title">Незбережені зміни</string>
-    <string name="xmp_unsaved_message">У вас є незбережені зміни метаданих. Відхилити їх?</string>
+    <string name="xmp_unsaved_message">Відхилити незбережені зміни?</string>
     <string name="xmp_keep_editing">Продовжити редагування</string>
     <string name="xmp_discard_close">Відхилити і закрити</string>
+    <string name="xmp_discard_button">Відхилити</string>
+    <string name="xmp_editor_prev_photo_cd">Попереднє фото</string>
+    <string name="xmp_editor_next_photo_cd">Наступне фото</string>
     <string name="xmp_batch_selected_count">Обрано: %1$d</string>
     <string name="xmp_batch_empty_changes">Спочатку додайте або видаліть хоча б один тег чи змініть рейтинг.</string>
     <string name="xmp_batch_remove_item_cd">Прибрати %1$s із пакету</string>

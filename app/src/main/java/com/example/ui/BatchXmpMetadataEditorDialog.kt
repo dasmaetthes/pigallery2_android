@@ -94,6 +94,7 @@ fun BatchXmpMetadataEditorDialog(
     var batchRating by remember { mutableStateOf(0) }
 
     var isSaving by remember { mutableStateOf(false) }
+    var showUnsavedDialog by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     val cookies = remember(isSaving) { viewModel.getCookiesHeader() }
 
@@ -261,11 +262,26 @@ fun BatchXmpMetadataEditorDialog(
         }
     }
 
+    fun requestClose() {
+        if (isSaving) return
+        if (hasActionableChanges) {
+            showUnsavedDialog = true
+        } else {
+            onDismiss()
+        }
+    }
+
     FullScreenModalDialog(
-        onDismissRequest = { if (!isSaving) onDismiss() },
-        dismissOnBackPress = !isSaving
+        onDismissRequest = { requestClose() },
+        dismissOnBackPress = false
     ) {
-        BackHandler(enabled = !isSaving) { onDismiss() }
+        BackHandler(enabled = !isSaving) {
+            if (showUnsavedDialog) {
+                showUnsavedDialog = false
+            } else {
+                requestClose()
+            }
+        }
 
         Scaffold(
             modifier = Modifier
@@ -287,7 +303,7 @@ fun BatchXmpMetadataEditorDialog(
                         },
                         navigationIcon = {
                             IconButton(
-                                onClick = { if (!isSaving) onDismiss() },
+                                onClick = { requestClose() },
                                 modifier = Modifier.testTag("batch_xmp_close_button")
                             ) {
                                 Icon(
@@ -346,7 +362,7 @@ fun BatchXmpMetadataEditorDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             TextButton(
-                                onClick = { onDismiss() },
+                                onClick = { requestClose() },
                                 enabled = !isSaving
                             ) {
                                 Text(stringResource(R.string.cancel))
@@ -704,6 +720,48 @@ fun BatchXmpMetadataEditorDialog(
                     }
                 }
             }
+        }
+
+        if (showUnsavedDialog) {
+            AlertDialog(
+                onDismissRequest = { showUnsavedDialog = false },
+                modifier = Modifier.testTag("xmp_unsaved_dialog"),
+                title = {
+                    Text(
+                        text = stringResource(R.string.xmp_unsaved_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                },
+                text = {
+                    Text(
+                        text = stringResource(R.string.xmp_unsaved_message),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { showUnsavedDialog = false },
+                        modifier = Modifier.testTag("xmp_unsaved_cancel_button")
+                    ) {
+                        Text(stringResource(R.string.cancel))
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            showUnsavedDialog = false
+                            onDismiss()
+                        },
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error
+                        ),
+                        modifier = Modifier.testTag("xmp_unsaved_discard_button")
+                    ) {
+                        Text(stringResource(R.string.xmp_discard_button))
+                    }
+                }
+            )
         }
     }
 }

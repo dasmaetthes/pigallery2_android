@@ -16,11 +16,19 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.swipeUp
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.ApiMedia
@@ -31,6 +39,7 @@ import com.example.data.UserRoles
 import com.example.data.XmpEditorHelper
 import com.example.data.XmpFaceDecision
 import com.example.data.XmpFaceRegion
+import com.example.data.XmpKnownPerson
 import com.example.ui.BatchXmpMetadataEditorDialog
 import com.example.ui.FaceReviewDialog
 import com.example.ui.GalleryViewModel
@@ -649,6 +658,7 @@ class XmpEditorExtensionTest {
         prefs.xmpEditorExtensionChecked = true
         prefs.xmpEditorExtensionInstalled = true
         prefs.xmpEditorCanEdit = true
+        prefs.userRole = UserRoles.ADMIN
 
         val requestedLimits = mutableListOf<String>()
         var cleanupCalls = 0
@@ -2055,5 +2065,896 @@ class XmpEditorExtensionTest {
             "Confirmed face must bump mediaReloadVersions for affected photo",
             (vm.mediaReloadVersions.value["Trip/portrait.jpg"] ?: 0L) > 0L
         )
+    }
+
+    @Test
+    fun `mergeLastFive deduplicates case-insensitively and autocomplete never truncates create-new option`() {
+        val merged = XmpEditorHelper.mergeLastFive(
+            local = listOf("Vacation", "Beach", "vacation"),
+            server = listOf("VACATION", "Alps", "beach", "Mountains", "Forest", "Lake")
+        )
+        assertEquals(listOf("Vacation", "Beach", "Alps", "Mountains", "Forest"), merged)
+
+        val manyTags = (1..10).map { "AlexTag$it" }
+        val tagOptions = com.example.ui.buildTagAutocompleteOptions(
+            query = "Alex",
+            allTags = manyTags,
+            folderTags = emptyList(),
+            excludeTags = emptyList(),
+            counts = emptyMap(),
+            delimiter = "|",
+            createNewLabel = { "Create \"$it\"" }
+        )
+        assertTrue(
+            "Tag options must include CreateNew even with 10 partial matches",
+            tagOptions.any { it.isCreateNew && it.value == "Alex" }
+        )
+        assertTrue("Tag options should fit within visible dropdown slice", tagOptions.size <= 6)
+
+        val manyPeople = (1..10).map { XmpKnownPerson(name = "Ann Person $it", count = it) }
+        val personOptions = com.example.ui.buildPersonAutocompleteOptions(
+            query = "Ann",
+            people = manyPeople,
+            createNewLabel = { "New \"$it\"" }
+        )
+        assertTrue(
+            "Person options must include CreateNew even with 10 partial matches",
+            personOptions.any { it.isCreateNew && it.value == "Ann" }
+        )
+        assertTrue("Person options should fit within visible dropdown slice", personOptions.size <= 6)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp")
+    fun `autocomplete field onDone selects exact typed value instead of hijacking to longer prefix match`() {
+        var selectedValue: String? = null
+        var rawSubmitted = false
+        val people = listOf(
+            XmpKnownPerson(name = "Alexander", count = 20),
+            XmpKnownPerson(name = "Alexandra", count = 12)
+        )
+
+        composeRule.setContent {
+            var query by remember { mutableStateOf("Alex") }
+            val opts = remember(query) {
+                com.example.ui.buildPersonAutocompleteOptions(
+                    query = query,
+                    people = people,
+                    createNewLabel = { "New \"$it\"" }
+                )
+            }
+            androidx.compose.material3.MaterialTheme {
+                com.example.ui.XmpAutocompleteField(
+                    query = query,
+                    onQueryChange = { query = it },
+                    options = opts,
+                    onSelect = { selectedValue = it.value },
+                    placeholder = "Person",
+                    inputTestTag = "test_autocomplete_input",
+                    onSubmitRaw = { rawSubmitted = true }
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("test_autocomplete_input").performImeAction()
+        composeRule.waitForIdle()
+
+        assertEquals(
+            "Pressing Done on 'Alex' must select 'Alex' (CreateNew), not hijack to 'Alexander'",
+            "Alex",
+            selectedValue
+        )
+        assertFalse("Exact CreateNew match handles submission cleanly", rawSubmitted)
+    }
+
+    @Test
+    fun `api handles falsy error field and preserves partial chunk progress on later IOException`() {
+        prefs.xmpEditorBasePath = "/pgapi/extension"
+        prefs.xmpEditorMaxBatchSize = 2
+        prefs.csrfToken = "tok"
+
+        var batchCalls = 0
+        var decideCalls = 0
+        api.client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                when {
+                    path == "/pgapi/extension/xmp/taxonomy" -> {
+                        val body = """{"error": false, "result": {"delimiter": "|", "allTags": ["Summer"], "counts": {"Summer": 3}, "lastFive": ["Summer"]}}"""
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(body.toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    path == "/pgapi/extension/xmp/batch" -> {
+                        batchCalls++
+                        if (batchCalls == 1) {
+                            val body = """{"error": "", "result": {"saved": 2, "failed": 0, "results": [{"item": "a.jpg", "saved": true}, {"item": "b.jpg", "saved": true}]}}"""
+                            Response.Builder()
+                                .request(req)
+                                .protocol(Protocol.HTTP_1_1)
+                                .code(200)
+                                .message("OK")
+                                .body(body.toResponseBody("application/json".toMediaType()))
+                                .build()
+                        } else {
+                            throw java.io.IOException("Connection reset on chunk 2")
+                        }
+                    }
+                    path == "/pgapi/extension/xmp/faces-review/decide" -> {
+                        decideCalls++
+                        if (decideCalls == 1) {
+                            val body = """{"error": null, "result": {"confirmed": 100, "dismissed": 0, "failed": 0}}"""
+                            Response.Builder()
+                                .request(req)
+                                .protocol(Protocol.HTTP_1_1)
+                                .code(200)
+                                .message("OK")
+                                .body(body.toResponseBody("application/json".toMediaType()))
+                                .build()
+                        } else {
+                            throw java.io.IOException("Socket closed on chunk 2")
+                        }
+                    }
+                    else -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(404)
+                        .message("Not Found")
+                        .body("""{"error":{"message":"Not found"}}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+            }
+            .build()
+
+        // 1. Falsy "error": false is not treated as an error
+        val taxonomy = api.xmpEditorApi.getTaxonomy("https://gallery.example.org", "c=1", "/pgapi")
+        assertEquals(listOf("Summer"), taxonomy.allTags)
+
+        // 2. Partial chunk success in batchUpdateMetadata is preserved when chunk 2 fails
+        val batchRes = api.xmpEditorApi.batchUpdateMetadata(
+            serverUrl = "https://gallery.example.org",
+            cookies = "c=1",
+            apiPrefix = "/pgapi",
+            items = listOf("a.jpg", "b.jpg", "c.jpg"),
+            addTags = listOf("Summer"),
+            removeTags = emptyList(),
+            newlyAdded = emptyList(),
+            rating = null
+        )
+        assertEquals(2, batchRes.saved)
+        assertEquals(1, batchRes.failed)
+        assertTrue(batchRes.results.any { it.item == "c.jpg" && !it.saved && it.error?.contains("Connection reset on chunk 2") == true })
+
+        // 3. Partial chunk success in decideFaceReviews is preserved when chunk 2 fails
+        val decisions = (1..102).map { i ->
+            XmpFaceDecision(id = "f$i", relativePath = "Trip/$i.jpg", action = "confirm", name = "Alice")
+        }
+        val decideRes = api.xmpEditorApi.decideFaceReviews(
+            serverUrl = "https://gallery.example.org",
+            cookies = "c=1",
+            apiPrefix = "/pgapi",
+            decisions = decisions
+        )
+        assertEquals(100, decideRes.confirmed)
+        assertEquals(2, decideRes.failed)
+        assertTrue(decideRes.error?.contains("Socket closed on chunk 2") == true)
+    }
+
+    @Test
+    fun `saveXmpPhotoMetadata preserves saved tags and rating when dbSynced is false and server returns stale DB data`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = com.example.ui.GalleryViewModel(app)
+        prefs.serverUrl = "https://gallery.example.org"
+        prefs.apiPrefix = "/pgapi"
+        prefs.isLoggedIn = true
+        prefs.cookies = "pigallery2-session=abc"
+        prefs.csrfToken = "csrf-ok"
+        prefs.xmpEditorBasePath = "/pgapi/extension"
+
+        val dirRefreshed = java.util.concurrent.CountDownLatch(1)
+        vm.api.client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                val body = when {
+                    req.method == "POST" && path == "/pgapi/extension/xmp/photo" -> {
+                        """{"error": null, "result": {"saved": true, "dbSynced": false, "tags": ["OldTag", "FreshTag"], "rating": 5}}"""
+                    }
+                    req.method == "GET" && path.startsWith("/pgapi/gallery/content/Trip") -> {
+                        dirRefreshed.countDown()
+                        // Simulate PiGallery2 DB still holding stale pre-reindex metadata
+                        """
+                        {
+                          "error": null,
+                          "result": {
+                            "directory": {
+                              "id": 10,
+                              "name": "Trip",
+                              "path": ".",
+                              "media": [
+                                {
+                                  "id": 7,
+                                  "name": "sunset.jpg",
+                                  "metadata": {
+                                    "keywords": ["OldTag"],
+                                    "rating": 2,
+                                    "size": {"width": 1200, "height": 800}
+                                  }
+                                }
+                              ],
+                              "directories": []
+                            }
+                          }
+                        }
+                        """.trimIndent()
+                    }
+                    else -> """{"error": null, "result": {}}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val initialMedia = ApiMedia(
+            id = 7,
+            name = "sunset.jpg",
+            metadata = ApiMediaMetadata(
+                keywords = listOf("OldTag"),
+                rating = 2
+            ),
+            parentPath = "Trip"
+        )
+        vm.selectMedia(initialMedia, listOf(initialMedia))
+
+        val saveRes = kotlinx.coroutines.runBlocking {
+            vm.saveXmpPhotoMetadata(
+                relativePath = "Trip/sunset.jpg",
+                tags = listOf("OldTag", "FreshTag"),
+                newlyAdded = listOf("FreshTag"),
+                rating = 5
+            )
+        }
+        assertTrue(saveRes.isSuccess)
+        assertTrue("Background directory refresh should complete", dirRefreshed.await(3, java.util.concurrent.TimeUnit.SECONDS))
+        Thread.sleep(250)
+
+        assertEquals(
+            "Stale DB response must not overwrite freshly saved tags when dbSynced=false",
+            listOf("OldTag", "FreshTag"),
+            vm.selectedMedia.value?.metadata?.keywords
+        )
+        assertEquals(
+            "Stale DB response must not overwrite freshly saved rating when dbSynced=false",
+            5,
+            vm.selectedMedia.value?.metadata?.rating
+        )
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp")
+    fun `face review tab preserves route and overview across tab switches and batch edit title matches single edit`() {
+        // 1. Batch edit metadata title matches single edit metadata title
+        assertEquals(
+            context.getString(R.string.edit_metadata),
+            context.getString(R.string.batch_edit_metadata)
+        )
+
+        prefs.serverUrl = "https://gallery.example.org"
+        prefs.xmpEditorBasePath = "/pgapi/extension"
+        prefs.csrfToken = "test-csrf-token"
+        prefs.xmpEditorExtensionChecked = true
+        prefs.xmpEditorExtensionInstalled = true
+        prefs.xmpEditorCanEdit = true
+        prefs.xmpEditorFaceRecognitionEnabled = true
+
+        val fetchCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        vm.api.client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val body = if (req.url.encodedPath == "/pgapi/extension/xmp/faces-review") {
+                    fetchCount.incrementAndGet()
+                    """
+                    {
+                      "error": null,
+                      "result": {
+                        "enabled": true,
+                        "status": "ready",
+                        "totalPending": 2,
+                        "totalMatchedPending": 2,
+                        "totalUnknownPending": 0,
+                        "knownPeople": [{"name": "Miroslava", "count": 5}],
+                        "people": [
+                          {
+                            "name": "Miroslava",
+                            "pendingCount": 2,
+                            "photoCount": 2,
+                            "confirmedCount": 5,
+                            "items": [
+                              {"id": "m1", "relativePath": "Trip/m1.jpg", "x": 0.5, "y": 0.5, "w": 0.2, "h": 0.2, "suggestedName": "Miroslava", "confidence": 0.74},
+                              {"id": "m2", "relativePath": "Trip/m2.jpg", "x": 0.5, "y": 0.5, "w": 0.2, "h": 0.2, "suggestedName": "Miroslava", "confidence": 0.73}
+                            ]
+                          }
+                        ],
+                        "unknownClusters": [],
+                        "unknownSingles": []
+                      }
+                    }
+                    """.trimIndent()
+                } else {
+                    """{"error": null, "result": {}}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        vm.updateFaceReviewPendingCount(2)
+        vm.setActiveTab(com.example.ui.ActiveTab.FACE_REVIEW)
+
+        composeRule.setContent {
+            val activeTab by vm.activeTab.collectAsState()
+            androidx.compose.material3.MaterialTheme {
+                if (activeTab == com.example.ui.ActiveTab.FACE_REVIEW) {
+                    com.example.ui.FaceReviewTabContent(viewModel = vm)
+                } else {
+                    Box(modifier = Modifier.fillMaxSize())
+                }
+            }
+        }
+
+        // Wait for initial overview load and open Miroslava's detail view
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            runCatching {
+                composeRule.onNodeWithTag("face_review_person_card_Miroslava").assertIsDisplayed()
+                true
+            }.getOrDefault(false)
+        }
+        composeRule.onNodeWithTag("face_review_person_card_Miroslava").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("face_review_confirm_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("face_review_dismiss_button").assertIsDisplayed()
+        // Deselect m2 to verify selection state is also preserved across tab switches
+        composeRule.onNodeWithTag("face_review_item_m2").performClick()
+        composeRule.waitForIdle()
+        assertEquals(setOf("m1"), vm.faceReviewTabState.value.selectedIds)
+        assertEquals(1, fetchCount.get())
+
+        // Switch away to Gallery tab and back to Face Review tab
+        composeRule.runOnIdle { vm.setActiveTab(com.example.ui.ActiveTab.GALLERY) }
+        composeRule.waitForIdle()
+        composeRule.runOnIdle { vm.setActiveTab(com.example.ui.ActiveTab.FACE_REVIEW) }
+        composeRule.waitForIdle()
+
+        // Must immediately remain on Miroslava with m1 selected and ZERO redundant reload
+        assertEquals(com.example.ui.FaceReviewRoute.Person("Miroslava"), vm.faceReviewTabState.value.route)
+        assertEquals(setOf("m1"), vm.faceReviewTabState.value.selectedIds)
+        assertEquals("Returning to Face Review tab must not refetch overview", 1, fetchCount.get())
+        composeRule.onNodeWithTag("face_review_confirm_button").assertIsDisplayed()
+
+        // Re-tapping active Face Review tab returns to Overview (matching Albums/Persons behavior)
+        composeRule.runOnIdle { vm.setActiveTab(com.example.ui.ActiveTab.FACE_REVIEW) }
+        composeRule.waitForIdle()
+        assertEquals(com.example.ui.FaceReviewRoute.Overview, vm.faceReviewTabState.value.route)
+    }
+
+    @Test
+    fun `heavy face recognition requests use isolated HTTP pool and defer until primary startup settles`() {
+        prefs.serverUrl = "https://gallery.example.org"
+        prefs.apiPrefix = "/pgapi"
+        prefs.isLoggedIn = true
+        prefs.cookies = "pigallery2-session=abc"
+        prefs.csrfToken = "csrf-ok"
+        prefs.xmpEditorBasePath = "/pgapi/extension"
+        prefs.xmpEditorExtensionChecked = true
+        prefs.xmpEditorExtensionInstalled = true
+        prefs.xmpEditorCanEdit = true
+        prefs.xmpEditorFaceRecognitionEnabled = true
+
+        // 1. Heavy XMP/face-recognition client must use a separate Dispatcher & ConnectionPool from primary API client
+        val baseClient = api.client
+        val normalClient = api.xmpEditorApi.httpClientFor(isHeavy = false)
+        val heavyClient = api.xmpEditorApi.httpClientFor(isHeavy = true)
+        assertTrue("Non-heavy XMP calls should reuse base client", normalClient === baseClient)
+        assertTrue("Heavy face-recognition calls must use isolated Dispatcher", heavyClient.dispatcher !== baseClient.dispatcher)
+        assertTrue("Heavy face-recognition calls must use isolated ConnectionPool", heavyClient.connectionPool !== baseClient.connectionPool)
+        assertTrue("Heavy dispatcher should cap per-host concurrency", heavyClient.dispatcher.maxRequestsPerHost <= 2)
+
+        // 2. Deferred face-review probe must NOT fire while gallery is still Loading, and runs in background once settled
+        val releaseGallery = java.util.concurrent.CountDownLatch(1)
+        val galleryStarted = java.util.concurrent.CountDownLatch(1)
+        val faceReviewFetched = java.util.concurrent.CountDownLatch(1)
+        val faceReviewCalledWhileGalleryLoading = java.util.concurrent.atomic.AtomicBoolean(false)
+        val galleryFinished = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        vm.api.client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                val body = when {
+                    path.startsWith("/pgapi/gallery/content/") -> {
+                        galleryStarted.countDown()
+                        releaseGallery.await(3, java.util.concurrent.TimeUnit.SECONDS)
+                        galleryFinished.set(true)
+                        """
+                        {
+                          "error": null,
+                          "result": {
+                            "directory": {
+                              "id": 1,
+                              "name": ".",
+                              "path": ".",
+                              "media": [],
+                              "directories": []
+                            }
+                          }
+                        }
+                        """.trimIndent()
+                    }
+                    path == "/pgapi/extension/xmp/faces-review" -> {
+                        if (!galleryFinished.get()) {
+                            faceReviewCalledWhileGalleryLoading.set(true)
+                        }
+                        faceReviewFetched.countDown()
+                        """
+                        {
+                          "error": null,
+                          "result": {
+                            "enabled": true,
+                            "totalPending": 7,
+                            "people": [],
+                            "unknownClusters": [],
+                            "unknownSingles": [],
+                            "knownPeople": []
+                          }
+                        }
+                        """.trimIndent()
+                    }
+                    else -> """{"error": null, "result": {}}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        vm.loadCurrentDirectory()
+        assertTrue("Gallery request should start promptly", galleryStarted.await(3, java.util.concurrent.TimeUnit.SECONDS))
+
+        // Schedule deferred face-review background refresh while gallery is still loading
+        vm.scheduleFaceReviewPendingCountRefresh(
+            waitForPrimaryContent = true,
+            delayMs = 150L,
+            force = true
+        )
+
+        // Wait briefly while gallery is still blocked; face-review must NOT have been called yet
+        Thread.sleep(300)
+        assertEquals(
+            "Face review must not fire while primary gallery is still loading",
+            1L,
+            faceReviewFetched.count
+        )
+        assertFalse(
+            "Face review must not preempt gallery loading",
+            faceReviewCalledWhileGalleryLoading.get()
+        )
+
+        // Release gallery load -> background face-review probe should now run and update pending count
+        releaseGallery.countDown()
+        assertTrue(
+            "Face review should run in background after gallery finishes loading",
+            faceReviewFetched.await(5, java.util.concurrent.TimeUnit.SECONDS)
+        )
+        val deadline = System.currentTimeMillis() + 3_000L
+        while (vm.faceReviewPendingCount.value != 7 && System.currentTimeMillis() < deadline) {
+            Thread.sleep(50)
+        }
+        assertEquals(7, vm.faceReviewPendingCount.value)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp")
+    fun `single metadata editor supports swipe next and previous with simple unsaved changes reminder`() {
+        prefs.serverUrl = "https://gallery.example.org"
+        prefs.xmpEditorBasePath = "/pgapi/extension"
+        prefs.csrfToken = "test-csrf-token"
+
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        vm.api.client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                val body = when {
+                    path == "/pgapi/extension/xmp/photo/Trip/p1.jpg" -> """
+                        {
+                          "error": null,
+                          "result": {
+                            "relativePath": "Trip/p1.jpg",
+                            "delimiter": "|",
+                            "tags": ["FirstTag"],
+                            "folderTags": [],
+                            "rating": 2,
+                            "faces": {"enabled": false, "regions": [], "suggestions": []}
+                          }
+                        }
+                    """.trimIndent()
+                    path == "/pgapi/extension/xmp/photo/Trip/p2.jpg" -> """
+                        {
+                          "error": null,
+                          "result": {
+                            "relativePath": "Trip/p2.jpg",
+                            "delimiter": "|",
+                            "tags": ["SecondTag"],
+                            "folderTags": [],
+                            "rating": 4,
+                            "faces": {"enabled": false, "regions": [], "suggestions": []}
+                          }
+                        }
+                    """.trimIndent()
+                    path == "/pgapi/extension/xmp/taxonomy" -> """
+                        {"error": null, "result": {"delimiter": "|", "allTags": ["FirstTag", "SecondTag"], "counts": {}, "lastFive": []}}
+                    """.trimIndent()
+                    else -> """{"error": null, "result": {"people": []}}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val mediaList = listOf(
+            ApiMedia(id = 1, name = "p1.jpg", metadata = ApiMediaMetadata(), parentPath = "Trip"),
+            ApiMedia(id = 2, name = "p2.jpg", metadata = ApiMediaMetadata(), parentPath = "Trip")
+        )
+        val currentIdxState = androidx.compose.runtime.mutableIntStateOf(0)
+        var dismissed = false
+
+        composeRule.setContent {
+            val idx = currentIdxState.intValue
+            androidx.compose.material3.MaterialTheme {
+                com.example.ui.XmpMetadataEditorDialog(
+                    media = mediaList[idx],
+                    viewModel = vm,
+                    onDismiss = { dismissed = true },
+                    mediaList = mediaList,
+                    currentIndex = idx,
+                    onNavigateToIndex = { target -> currentIdxState.intValue = target }
+                )
+            }
+        }
+
+        // Wait for photo 1 metadata to load
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            runCatching {
+                composeRule.onNodeWithText("FirstTag").assertIsDisplayed()
+                true
+            }.getOrDefault(false)
+        }
+        composeRule.onNodeWithTag("xmp_editor_page_indicator").assertIsDisplayed()
+        composeRule.onNodeWithText("1 / 2").assertIsDisplayed()
+        composeRule.onNodeWithTag("xmp_editor_prev_button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("xmp_editor_next_button").assertIsEnabled()
+
+        // 1. Swipe left with NO unsaved changes -> moves directly to photo 2
+        composeRule.onNodeWithTag("xmp_editor_swipe_container").performTouchInput {
+            swipeLeft(startX = width * 0.85f, endX = width * 0.15f)
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            currentIdxState.intValue == 1 && runCatching {
+                composeRule.onNodeWithText("SecondTag").assertIsDisplayed()
+                true
+            }.getOrDefault(false)
+        }
+        composeRule.onNodeWithText("2 / 2").assertIsDisplayed()
+        composeRule.onNodeWithTag("xmp_editor_prev_button").assertIsEnabled()
+        composeRule.onNodeWithTag("xmp_editor_next_button").assertIsNotEnabled()
+
+        // 2. Swipe right with NO unsaved changes -> moves directly back to photo 1
+        composeRule.onNodeWithTag("xmp_editor_swipe_container").performTouchInput {
+            swipeRight(startX = width * 0.15f, endX = width * 0.85f)
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            currentIdxState.intValue == 0 && runCatching {
+                composeRule.onNodeWithText("FirstTag").assertIsDisplayed()
+                true
+            }.getOrDefault(false)
+        }
+
+        // 3. Make an unsaved edit on photo 1, then swipe left -> simple unsaved dialog appears
+        composeRule.onNodeWithTag("xmp_star_5").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("xmp_editor_swipe_container").performTouchInput {
+            swipeLeft(startX = width * 0.85f, endX = width * 0.15f)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("xmp_unsaved_dialog").assertIsDisplayed()
+        assertEquals("Should stay on photo 1 until user confirms discard", 0, currentIdxState.intValue)
+
+        // Tapping Cancel dismisses warning and keeps us on photo 1
+        composeRule.onNodeWithTag("xmp_unsaved_cancel_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("xmp_unsaved_dialog").assertDoesNotExist()
+        assertEquals(0, currentIdxState.intValue)
+
+        // Swiping left again and tapping Discard moves to photo 2
+        composeRule.onNodeWithTag("xmp_editor_swipe_container").performTouchInput {
+            swipeLeft(startX = width * 0.85f, endX = width * 0.15f)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("xmp_unsaved_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("xmp_unsaved_discard_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            currentIdxState.intValue == 1 && runCatching {
+                composeRule.onNodeWithText("SecondTag").assertIsDisplayed()
+                true
+            }.getOrDefault(false)
+        }
+
+        // 4. Make an unsaved edit on photo 2 and tap Close -> same simple unsaved dialog, Discard closes editor
+        composeRule.onNodeWithTag("xmp_star_1").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("xmp_editor_close_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("xmp_unsaved_dialog").assertIsDisplayed()
+        assertFalse(dismissed)
+        composeRule.onNodeWithTag("xmp_unsaved_discard_button").performClick()
+        composeRule.waitForIdle()
+        assertTrue("Discard on close warning must dismiss editor", dismissed)
+    }
+
+    @Test
+    fun `tab back navigation does not leak into gallery path history and re-tapping gallery returns to root`() {
+        prefs.serverUrl = "https://gallery.example.org"
+        prefs.apiPrefix = "/pgapi"
+        prefs.isLoggedIn = true
+        prefs.cookies = "pigallery2-session=abc"
+        prefs.xmpEditorExtensionInstalled = true
+        prefs.xmpEditorCanEdit = true
+        prefs.xmpEditorUserPref = 1
+        prefs.xmpEditorBasePath = "/pgapi/extension"
+
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        vm.api.client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val body = """{"error": null, "result": {"directory": {"id": 1, "name": "Trip", "path": ".", "media": [], "directories": []}}}"""
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        vm.setActiveTab(com.example.ui.ActiveTab.GALLERY)
+        vm.enterFolder("Trip")
+        assertTrue("Gallery should have subfolder on stack", vm.pathHistory.value.size > 1)
+        val savedDepth = vm.pathHistory.value.size
+
+        // On ALBUMS, PERSONS, FACE_REVIEW, REDISCOVER at tab root, goBackFolder must NOT pop Gallery's pathHistory
+        vm.updateFaceReviewPendingCount(4)
+        for (otherTab in listOf(
+            com.example.ui.ActiveTab.ALBUMS,
+            com.example.ui.ActiveTab.PERSONS,
+            com.example.ui.ActiveTab.FACE_REVIEW,
+            com.example.ui.ActiveTab.REDISCOVER
+        )) {
+            vm.setActiveTab(otherTab)
+            assertFalse("goBackFolder on $otherTab root should return false", vm.goBackFolder())
+            assertEquals(
+                "Gallery pathHistory must remain untouched while pressing back on $otherTab",
+                savedDepth,
+                vm.pathHistory.value.size
+            )
+        }
+
+        // Entering Settings from FACE_REVIEW and disabling/clearing pending faces must return to PERSONS, not hidden FACE_REVIEW
+        vm.setActiveTab(com.example.ui.ActiveTab.FACE_REVIEW)
+        vm.setActiveTab(com.example.ui.ActiveTab.SETTINGS)
+        vm.updateFaceReviewPendingCount(0)
+        vm.navigateBackFromSettings()
+        assertEquals(com.example.ui.ActiveTab.PERSONS, vm.activeTab.value)
+
+        // Switching back to GALLERY keeps the subfolder; re-tapping active GALLERY returns to root
+        vm.setActiveTab(com.example.ui.ActiveTab.GALLERY)
+        assertEquals(savedDepth, vm.pathHistory.value.size)
+        vm.setActiveTab(com.example.ui.ActiveTab.GALLERY)
+        assertEquals("Re-tapping active GALLERY should return to root folder", 1, vm.pathHistory.value.size)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp")
+    fun `face review tab completes load across tab switch and unifies filter bar and detail top bar`() {
+        prefs.serverUrl = "https://gallery.example.org"
+        prefs.apiPrefix = "/pgapi"
+        prefs.isLoggedIn = true
+        prefs.cookies = "pigallery2-session=abc"
+        prefs.xmpEditorExtensionInstalled = true
+        prefs.xmpEditorCanEdit = true
+        prefs.xmpEditorUserPref = 1
+        prefs.xmpEditorBasePath = "/pgapi/extension"
+
+        val releaseOverview = java.util.concurrent.CountDownLatch(1)
+        val overviewRequested = java.util.concurrent.CountDownLatch(1)
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        vm.api.client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                if (path == "/pgapi/extension/xmp/faces-review") {
+                    overviewRequested.countDown()
+                    releaseOverview.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    val body = """
+                        {
+                          "error": null,
+                          "result": {
+                            "enabled": true,
+                            "status": "idle",
+                            "people": [
+                              {
+                                "name": "Miroslava",
+                                "pendingCount": 2,
+                                "photoCount": 2,
+                                "items": [
+                                  {"id": "f1", "relativePath": "Trip/m1.jpg", "fileName": "m1.jpg", "x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2, "suggestedName": "Miroslava", "similarity": 0.88},
+                                  {"id": "f2", "relativePath": "Trip/m2.jpg", "fileName": "m2.jpg", "x": 0.2, "y": 0.2, "w": 0.2, "h": 0.2, "suggestedName": "Miroslava", "similarity": 0.82}
+                                ]
+                              }
+                            ],
+                            "unknownClusters": [],
+                            "unknownSingles": [],
+                            "knownPeople": [{"name": "Miroslava", "count": 10}],
+                            "totalMatchedPending": 2,
+                            "totalUnknownPending": 0,
+                            "loadedUnknownPending": 0,
+                            "totalPending": 2
+                          }
+                        }
+                    """.trimIndent()
+                    return@addInterceptor Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(body.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body("""{"error": null, "result": {}}""".toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val showFaceReview = androidx.compose.runtime.mutableStateOf(true)
+        composeRule.setContent {
+            androidx.compose.material3.MaterialTheme {
+                if (showFaceReview.value) {
+                    com.example.ui.FaceReviewTabContent(viewModel = vm)
+                } else {
+                    androidx.compose.material3.Text("Other tab")
+                }
+            }
+        }
+
+        // Wait until the network call is in flight, then switch away (disposing FaceReviewTabContent)
+        assertTrue(overviewRequested.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        composeRule.runOnIdle { showFaceReview.value = false }
+        composeRule.waitForIdle()
+
+        // Release network response while tab is NOT mounted; ViewModel-scoped load must still finish cleanly
+        releaseOverview.countDown()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            !vm.faceReviewTabState.value.isLoading && vm.faceReviewTabState.value.overview != null
+        }
+
+        // Switch back to FaceReviewTabContent -> overview is immediately rendered (not stuck loading)
+        composeRule.runOnIdle { showFaceReview.value = true }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("face_review_person_card_Miroslava").assertIsDisplayed()
+
+        // Collapse search with active query -> shared ActiveFilterBar chip must appear
+        vm.updateFaceReviewTabState { it.copy(isPersonSearchActive = false, personSearchQuery = "Miro") }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("active_filter_reset_chip").assertIsDisplayed()
+        composeRule.onNodeWithTag("active_filter_clear_icon").performClick()
+        composeRule.waitForIdle()
+        assertEquals("", vm.faceReviewTabState.value.personSearchQuery)
+
+        // Open detail route -> TopAppBar shows person name and selection counter subtitle
+        composeRule.onNodeWithTag("face_review_person_card_Miroslava").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Miroslava").assertIsDisplayed()
+        composeRule.onNodeWithTag("topbar_subtitle").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp")
+    fun `batch metadata editor shows simple unsaved changes dialog when closing with unsaved edits`() {
+        prefs.serverUrl = "https://gallery.example.org"
+        prefs.xmpEditorBasePath = "/pgapi/extension"
+        prefs.csrfToken = "test-csrf-token"
+
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        vm.api.client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val body = """{"error": null, "result": {"delimiter": "|", "allTags": ["Vacation"], "counts": {}, "lastFive": []}}"""
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val items = listOf(
+            ApiMedia(id = 1, name = "a.jpg", metadata = ApiMediaMetadata(), parentPath = "Trip"),
+            ApiMedia(id = 2, name = "b.jpg", metadata = ApiMediaMetadata(), parentPath = "Trip")
+        )
+        var dismissed = false
+
+        composeRule.setContent {
+            androidx.compose.material3.MaterialTheme {
+                com.example.ui.BatchXmpMetadataEditorDialog(
+                    initialMedia = items,
+                    viewModel = vm,
+                    onDismiss = { dismissed = true }
+                )
+            }
+        }
+
+        // Make an unsaved edit (set rating to 4) and click Close -> simple unsaved dialog must appear
+        composeRule.onNodeWithTag("xmp_star_4").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("batch_xmp_close_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("xmp_unsaved_dialog").assertIsDisplayed()
+        assertFalse(dismissed)
+
+        // Cancel keeps batch editor open
+        composeRule.onNodeWithTag("xmp_unsaved_cancel_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("xmp_unsaved_dialog").assertDoesNotExist()
+        assertFalse(dismissed)
+
+        // Close again and tap Discard -> dismisses batch editor
+        composeRule.onNodeWithTag("batch_xmp_close_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("xmp_unsaved_discard_button").performClick()
+        composeRule.waitForIdle()
+        assertTrue("Discard on batch close warning must dismiss dialog", dismissed)
     }
 }

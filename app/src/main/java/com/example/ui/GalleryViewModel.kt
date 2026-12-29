@@ -40,6 +40,8 @@ import java.io.IOException
 
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 
 sealed interface LoginUiState {
     object Idle : LoginUiState
@@ -280,6 +282,99 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private val _isPersonsSearchActive = MutableStateFlow(false)
     val isPersonsSearchActive: StateFlow<Boolean> = _isPersonsSearchActive.asStateFlow()
 
+    private val _faceReviewTabState = MutableStateFlow(FaceReviewTabState())
+    val faceReviewTabState: StateFlow<FaceReviewTabState> = _faceReviewTabState.asStateFlow()
+    private var faceReviewTabLoadJob: kotlinx.coroutines.Job? = null
+    private val faceReviewTabLoadSeq = java.util.concurrent.atomic.AtomicInteger(0)
+
+    fun updateFaceReviewTabState(transform: (FaceReviewTabState) -> FaceReviewTabState) {
+        _faceReviewTabState.update(transform)
+    }
+
+    fun resetFaceReviewTabState() {
+        faceReviewTabLoadJob?.cancel()
+        faceReviewTabLoadJob = null
+        faceReviewTabLoadSeq.incrementAndGet()
+        _faceReviewTabState.value = FaceReviewTabState()
+    }
+
+    fun isFaceReviewTabLoadingInFlight(): Boolean = faceReviewTabLoadJob?.isActive == true
+
+    fun loadFaceReviewTabOverview(
+        limit: Int = _faceReviewTabState.value.unknownLimit,
+        isRefresh: Boolean = false,
+        fresh: Boolean = isRefresh
+    ) {
+        val requestSeq = faceReviewTabLoadSeq.incrementAndGet()
+        _faceReviewTabState.update { current ->
+            val showPullRefresh = isRefresh && current.overview != null
+            current.copy(
+                unknownLimit = limit,
+                isLoading = !showPullRefresh,
+                isRefreshing = showPullRefresh,
+                errorMessage = null
+            )
+        }
+        faceReviewTabLoadJob?.cancel()
+        faceReviewTabLoadJob = viewModelScope.launch(faceReviewBackgroundDispatcher) {
+            val result = loadFaceReviewOverview(limit = limit, fresh = fresh)
+            if (requestSeq != faceReviewTabLoadSeq.get()) return@launch
+            result
+                .onSuccess { data ->
+                    if (data.enabled) {
+                        updateFaceReviewPendingCount(data.totalPending)
+                    }
+                    val validIds = buildSet {
+                        data.people.forEach { p -> p.items.forEach { add(it.id) } }
+                        data.unknownClusters.forEach { c -> c.items.forEach { add(it.id) } }
+                        data.unknownSingles.forEach { add(it.id) }
+                    }
+                    updateFaceReviewTabState { cur ->
+                        val prunedSelected = cur.selectedIds.intersect(validIds)
+                        val prunedFull = cur.fullPhotoItemIds.intersect(validIds)
+                        val routeStillValid = when (val r = cur.route) {
+                            FaceReviewRoute.Overview -> true
+                            is FaceReviewRoute.Person -> data.people.any { it.name == r.name && it.items.isNotEmpty() }
+                            is FaceReviewRoute.Cluster -> data.unknownClusters.any { it.clusterId == r.clusterId && it.items.isNotEmpty() }
+                            FaceReviewRoute.Singles -> data.unknownSingles.isNotEmpty()
+                            FaceReviewRoute.AllUnknown -> data.unknownClusters.any { it.items.isNotEmpty() } || data.unknownSingles.isNotEmpty()
+                        }
+                        if (!routeStillValid) {
+                            cur.copy(
+                                overview = data,
+                                route = FaceReviewRoute.Overview,
+                                selectedIds = emptySet(),
+                                fullPhotoItemIds = emptySet(),
+                                assignPersonInput = "",
+                                showOtherPersonBar = false,
+                                isLoading = false,
+                                isRefreshing = false,
+                                errorMessage = null
+                            )
+                        } else {
+                            cur.copy(
+                                overview = data,
+                                selectedIds = prunedSelected,
+                                fullPhotoItemIds = prunedFull,
+                                isLoading = false,
+                                isRefreshing = false,
+                                errorMessage = null
+                            )
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    updateFaceReviewTabState {
+                        it.copy(
+                            errorMessage = err.localizedMessage ?: err.message ?: "Failed to load face review",
+                            isLoading = false,
+                            isRefreshing = false
+                        )
+                    }
+                }
+        }
+    }
+
     fun setPersonsFilterQuery(query: String) {
         _personsFilterQuery.value = query
     }
@@ -428,6 +523,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     // Reactive Visual Settings StateFlows
     val showDirectoryItemCount = MutableStateFlow(prefs.showDirectoryItemCount)
+    val showTagBadge = MutableStateFlow(prefs.showTagBadge)
     val itemsPerRow = MutableStateFlow(prefs.itemsPerRow)
     val itemsPerRowPortrait = MutableStateFlow(prefs.itemsPerRowPortrait)
     val itemsPerRowLandscape = MutableStateFlow(prefs.itemsPerRowLandscape)
@@ -465,10 +561,19 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     @Volatile
     private var lastFaceReviewCountCheckMs: Long = 0L
     private val isRefreshingFaceReviewCount = java.util.concurrent.atomic.AtomicBoolean(false)
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val faceReviewBackgroundDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private var faceReviewBackgroundJob: kotlinx.coroutines.Job? = null
+    private var xmpCapabilityBackgroundJob: kotlinx.coroutines.Job? = null
     @Volatile
     private var cachedXmpTaxonomy: com.example.data.XmpTaxonomy? = null
     @Volatile
+    private var cachedXmpTaxonomyFetchedAtMs: Long = 0L
+    @Volatile
     private var cachedXmpPeople: List<com.example.data.XmpKnownPerson>? = null
+    private var xmpSyncDebounceJob: kotlinx.coroutines.Job? = null
+    private val xmpPendingSyncDirs = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val xmpPendingIncludePersons = java.util.concurrent.atomic.AtomicBoolean(false)
     val isFlattened = MutableStateFlow(false)
     val galleryViewMode = MutableStateFlow(readPersistedGalleryViewMode())
     val networkConnectionInfo = MutableStateFlow(NetworkConnectionInfo())
@@ -515,9 +620,21 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private val reauthMutex = Mutex()
     private var backgroundSyncJob: kotlinx.coroutines.Job? = null
     private var directoryLoadJob: kotlinx.coroutines.Job? = null
+    private val directoryLoadSeq = java.util.concurrent.atomic.AtomicInteger(0)
+    private val galleryRefreshTimeoutSeq = java.util.concurrent.atomic.AtomicInteger(0)
     private var dateIndexJob: kotlinx.coroutines.Job? = null
     private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
     private var urlProbeJob: kotlinx.coroutines.Job? = null
+    private var personsLoadJob: kotlinx.coroutines.Job? = null
+    private val personsLoadSeq = java.util.concurrent.atomic.AtomicInteger(0)
+    private var personContentJob: kotlinx.coroutines.Job? = null
+    private val personContentSeq = java.util.concurrent.atomic.AtomicInteger(0)
+    private var albumsLoadJob: kotlinx.coroutines.Job? = null
+    private val albumsLoadSeq = java.util.concurrent.atomic.AtomicInteger(0)
+    private var albumContentJob: kotlinx.coroutines.Job? = null
+    private val albumContentSeq = java.util.concurrent.atomic.AtomicInteger(0)
+    private var rediscoverLoadJob: kotlinx.coroutines.Job? = null
+    private val rediscoverLoadSeq = java.util.concurrent.atomic.AtomicInteger(0)
 
     private val _availableDateYears = MutableStateFlow<List<Int>>(emptyList())
     val availableDateYears: StateFlow<List<Int>> = _availableDateYears.asStateFlow()
@@ -598,6 +715,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         if (enabled) {
             refreshFaceReviewPendingCount(force = true)
         } else {
+            faceReviewBackgroundJob?.cancel()
             _faceReviewPendingCount.value = 0
             if (_activeTab.value == ActiveTab.FACE_REVIEW) {
                 _activeTab.value = ActiveTab.PERSONS
@@ -610,6 +728,85 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         _faceReviewPendingCount.value = sanitized
         if (sanitized == 0 && _activeTab.value == ActiveTab.FACE_REVIEW) {
             _activeTab.value = ActiveTab.PERSONS
+        }
+    }
+
+    fun scheduleFaceReviewPendingCountRefresh(
+        waitForPrimaryContent: Boolean = true,
+        delayMs: Long = 1_500L,
+        force: Boolean = false
+    ) {
+        if (!tvCapabilities().allowXmpMetadataEditor ||
+            !prefs.isXmpEditorEffectivelyEnabled ||
+            !prefs.xmpEditorFaceRecognitionEnabled
+        ) {
+            faceReviewBackgroundJob?.cancel()
+            _faceReviewPendingCount.value = 0
+            if (_activeTab.value == ActiveTab.FACE_REVIEW) {
+                _activeTab.value = ActiveTab.PERSONS
+            }
+            return
+        }
+        val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
+        if (!prefs.isLoggedIn || server.isEmpty()) return
+
+        val now = System.currentTimeMillis()
+        if (!force && lastFaceReviewCountCheckMs > 0L && now - lastFaceReviewCountCheckMs < 300_000L) return
+        if (!force && faceReviewBackgroundJob?.isActive == true) return
+
+        faceReviewBackgroundJob?.cancel()
+        faceReviewBackgroundJob = viewModelScope.launch(faceReviewBackgroundDispatcher) {
+            if (waitForPrimaryContent) {
+                if (_galleryState.value is GalleryUiState.Loading) {
+                    kotlinx.coroutines.withTimeoutOrNull(4_000L) {
+                        _galleryState.first { it !is GalleryUiState.Loading }
+                    }
+                }
+                if (_albumsState.value is AlbumsUiState.Loading) {
+                    kotlinx.coroutines.withTimeoutOrNull(2_000L) {
+                        _albumsState.first { it !is AlbumsUiState.Loading }
+                    }
+                }
+            }
+            if (delayMs > 0L) {
+                kotlinx.coroutines.delay(delayMs)
+            }
+            fetchFaceReviewPendingCountNow(server = server, force = force)
+        }
+    }
+
+    private fun scheduleBackgroundXmpCapabilityCheck(delayMs: Long = 2_000L) {
+        val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
+        if (!prefs.isLoggedIn || server.isEmpty()) return
+        if (xmpCapabilityBackgroundJob?.isActive == true) return
+
+        xmpCapabilityBackgroundJob = viewModelScope.launch(faceReviewBackgroundDispatcher) {
+            if (_galleryState.value is GalleryUiState.Loading) {
+                kotlinx.coroutines.withTimeoutOrNull(if (prefs.xmpEditorExtensionChecked) 4_000L else 3_000L) {
+                    _galleryState.first { it !is GalleryUiState.Loading }
+                }
+            }
+            val effectiveDelayMs = if (prefs.xmpEditorExtensionChecked) delayMs else delayMs.coerceAtMost(300L)
+            if (effectiveDelayMs > 0L) {
+                kotlinx.coroutines.delay(effectiveDelayMs)
+            }
+            try {
+                executeAuthenticated { activeCookies, activePrefix ->
+                    api.xmpEditorApi.detectCapabilities(server, activeCookies, activePrefix)
+                }
+                syncPermissionStateFlows()
+                if (prefs.isXmpEditorEffectivelyEnabled && prefs.xmpEditorFaceRecognitionEnabled) {
+                    scheduleFaceReviewPendingCountRefresh(
+                        waitForPrimaryContent = true,
+                        delayMs = 800L,
+                        force = false
+                    )
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Keep previously detected XMP editor availability on transient failure
+            }
         }
     }
 
@@ -628,24 +825,29 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         if (!prefs.isLoggedIn || server.isEmpty()) return
 
         val now = System.currentTimeMillis()
-        if (!force && now - lastFaceReviewCountCheckMs < 30_000L) return
-        if (!isRefreshingFaceReviewCount.compareAndSet(false, true)) return
+        if (!force && lastFaceReviewCountCheckMs > 0L && now - lastFaceReviewCountCheckMs < 300_000L) return
+        viewModelScope.launch(faceReviewBackgroundDispatcher) {
+            fetchFaceReviewPendingCountNow(server = server, force = force)
+        }
+    }
 
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val overview = executeAuthenticated { activeCookies, activePrefix ->
-                    api.xmpEditorApi.getFaceReviewOverview(server, activeCookies, activePrefix, limit = 1)
-                }
-                lastFaceReviewCountCheckMs = System.currentTimeMillis()
-                val pending = if (overview.enabled) overview.totalPending.coerceAtLeast(0) else 0
-                updateFaceReviewPendingCount(pending)
-            } catch (ce: kotlinx.coroutines.CancellationException) {
-                throw ce
-            } catch (_: Exception) {
-                // Keep existing count on transient network failure
-            } finally {
-                isRefreshingFaceReviewCount.set(false)
+    private suspend fun fetchFaceReviewPendingCountNow(server: String, force: Boolean) {
+        val now = System.currentTimeMillis()
+        if (!force && lastFaceReviewCountCheckMs > 0L && now - lastFaceReviewCountCheckMs < 300_000L) return
+        if (!isRefreshingFaceReviewCount.compareAndSet(false, true)) return
+        try {
+            val overview = executeAuthenticated { activeCookies, activePrefix ->
+                api.xmpEditorApi.getFaceReviewOverview(server, activeCookies, activePrefix, limit = 1, fresh = force)
             }
+            lastFaceReviewCountCheckMs = System.currentTimeMillis()
+            val pending = if (overview.enabled) overview.totalPending.coerceAtLeast(0) else 0
+            updateFaceReviewPendingCount(pending)
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            // Keep existing count on transient network failure
+        } finally {
+            isRefreshingFaceReviewCount.set(false)
         }
     }
 
@@ -653,7 +855,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         if (isXmpEditorChecking.value) return
         if (!force && prefs.xmpEditorExtensionChecked) {
             syncPermissionStateFlows()
-            refreshFaceReviewPendingCount(force = false)
+            scheduleFaceReviewPendingCountRefresh(waitForPrimaryContent = true, delayMs = 800L, force = false)
             return
         }
         val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
@@ -662,7 +864,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         isXmpEditorChecking.value = true
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(faceReviewBackgroundDispatcher) {
             try {
                 executeAuthenticated { activeCookies, activePrefix ->
                     api.xmpEditorApi.detectCapabilities(server, activeCookies, activePrefix)
@@ -675,7 +877,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 syncPermissionStateFlows()
                 isXmpEditorChecking.value = false
                 if (prefs.isXmpEditorEffectivelyEnabled && prefs.xmpEditorFaceRecognitionEnabled) {
-                    refreshFaceReviewPendingCount(force = true)
+                    scheduleFaceReviewPendingCountRefresh(waitForPrimaryContent = false, delayMs = 400L, force = true)
                 }
             }
         }
@@ -720,7 +922,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     ): Result<com.example.data.XmpTaxonomy> =
         kotlinx.coroutines.withContext(Dispatchers.IO) {
             if (query.isBlank() && !forceRefresh) {
-                cachedXmpTaxonomy?.let { return@withContext Result.success(it) }
+                cachedXmpTaxonomy?.let { cached ->
+                    val ageMs = System.currentTimeMillis() - cachedXmpTaxonomyFetchedAtMs
+                    if (cached.complete || ageMs < 10_000L) {
+                        return@withContext Result.success(cached)
+                    }
+                }
             }
             runXmpSuspendCatching {
                 val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
@@ -729,6 +936,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 }
                 if (query.isBlank()) {
                     cachedXmpTaxonomy = taxonomy
+                    cachedXmpTaxonomyFetchedAtMs = System.currentTimeMillis()
                     val mergedLastFive = com.example.data.XmpEditorHelper.mergeLastFive(
                         prefs.xmpEditorLastFiveTags,
                         taxonomy.lastFive
@@ -788,30 +996,48 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 if (!result.saved) {
                     throw java.io.IOException(result.error ?: "Server reported metadata changes were not saved.")
                 }
-                if (newlyAdded.isNotEmpty()) {
-                    val updatedLastFive = com.example.data.XmpEditorHelper.pushToLastFive(
+                val updatedLastFive = if (newlyAdded.isNotEmpty()) {
+                    val nextFive = com.example.data.XmpEditorHelper.pushToLastFive(
                         prefs.xmpEditorLastFiveTags,
                         newlyAdded
                     )
-                    prefs.xmpEditorLastFiveTags = updatedLastFive
-                    xmpEditorLastFiveTags.value = updatedLastFive
+                    prefs.xmpEditorLastFiveTags = nextFive
+                    xmpEditorLastFiveTags.value = nextFive
+                    nextFive
+                } else {
+                    xmpEditorLastFiveTags.value
                 }
-                cachedXmpTaxonomy = null
+                mergeTagsIntoTaxonomyCache(newlyAdded, result.tags, updatedLastFive)
                 val facesChanged = faces != null || !dismissFaceIds.isNullOrEmpty()
-                if (facesChanged) {
-                    cachedXmpPeople = null
-                }
                 val finalFaces = result.faces?.regions ?: faces
+                if (facesChanged) {
+                    mergePeopleIntoCache(finalFaces?.map { it.name }.orEmpty())
+                }
                 patchLocalMediaMetadata(
                     relativePath = cleanPath,
                     updatedTags = result.tags,
                     updatedFaces = finalFaces,
                     updatedRating = result.rating
                 )
-                invalidateAndReloadMedia(listOf(cleanPath))
-                refreshDirectoryFromServerForMedia(cleanPath)
+                // Preserve full image reload for single metadata saves
+                invalidateAndReloadMedia(listOf(cleanPath), evictImageBitmaps = true)
+                refreshDirectoryFromServerForMedia(
+                    relativePath = cleanPath,
+                    preserveLocalIfUnsynced = !result.dbSynced,
+                    fallbackTags = result.tags,
+                    fallbackRating = result.rating,
+                    fallbackFaces = finalFaces
+                )
+                if (facesChanged) {
+                    refreshFaceReviewPendingCount(force = true)
+                }
+                val parentDir = cleanPath.substringBeforeLast('/', "")
                 viewModelScope.launch(Dispatchers.Main.immediate) {
-                    refreshAfterXmpChanges(includePersons = facesChanged)
+                    refreshAfterXmpChanges(
+                        includePersons = facesChanged,
+                        affectedDirs = setOf(parentDir),
+                        skipCurrentDirRefresh = (currentPath == parentDir)
+                    )
                 }
                 result
             }
@@ -863,15 +1089,20 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     val firstErr = result.results.firstOrNull { !it.error.isNullOrBlank() }?.error
                     throw java.io.IOException(firstErr ?: "Batch metadata save failed (${result.failed} failed).")
                 }
-                if (newlyAdded.isNotEmpty() && result.saved > 0) {
-                    val updatedLastFive = com.example.data.XmpEditorHelper.pushToLastFive(
+                val updatedLastFive = if (newlyAdded.isNotEmpty() && result.saved > 0) {
+                    val nextFive = com.example.data.XmpEditorHelper.pushToLastFive(
                         prefs.xmpEditorLastFiveTags,
                         newlyAdded
                     )
-                    prefs.xmpEditorLastFiveTags = updatedLastFive
-                    xmpEditorLastFiveTags.value = updatedLastFive
+                    prefs.xmpEditorLastFiveTags = nextFive
+                    xmpEditorLastFiveTags.value = nextFive
+                    nextFive
+                } else {
+                    xmpEditorLastFiveTags.value
                 }
-                cachedXmpTaxonomy = null
+                if (result.saved > 0) {
+                    mergeTagsIntoTaxonomyCache(newlyAdded, addTags, updatedLastFive)
+                }
                 val savedPaths = mutableListOf<String>()
                 result.results.filter { it.saved }.forEach { itemRes ->
                     val cleanItem = PiGalleryApi.cleanServerPath(itemRes.item)
@@ -894,25 +1125,40 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 } else {
                     emptyList()
                 }
+                val affectedDirs = reloadTargets.map { it.substringBeforeLast('/', "") }.toSet()
                 if (reloadTargets.isNotEmpty()) {
-                    invalidateAndReloadMedia(reloadTargets)
-                    reloadTargets.map { it.substringBeforeLast('/', "") }.distinct().forEach { dirPath ->
+                    // Batch tagging only changes metadata/DB — keep unchanged full-res JPEGs cached
+                    invalidateAndReloadMedia(reloadTargets, evictImageBitmaps = false)
+                    affectedDirs.take(8).forEach { dirPath ->
                         refreshDirectoryFromServerForMedia(if (dirPath.isEmpty()) "dummy" else "$dirPath/dummy")
                     }
                 }
                 viewModelScope.launch(Dispatchers.Main.immediate) {
-                    refreshAfterXmpChanges(includePersons = false)
+                    refreshAfterXmpChanges(
+                        includePersons = false,
+                        affectedDirs = affectedDirs,
+                        skipCurrentDirRefresh = affectedDirs.contains(currentPath)
+                    )
                 }
                 result
             }
         }
 
-    suspend fun loadFaceReviewOverview(limit: Int = 500): Result<com.example.data.XmpFaceReviewOverview> =
-        kotlinx.coroutines.withContext(Dispatchers.IO) {
+    suspend fun loadFaceReviewOverview(
+        limit: Int = 500,
+        fresh: Boolean = false
+    ): Result<com.example.data.XmpFaceReviewOverview> =
+        kotlinx.coroutines.withContext(faceReviewBackgroundDispatcher) {
             runXmpSuspendCatching {
                 val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
                 val overview = executeAuthenticated { activeCookies, activePrefix ->
-                    api.xmpEditorApi.getFaceReviewOverview(server, activeCookies, activePrefix, limit = limit)
+                    api.xmpEditorApi.getFaceReviewOverview(
+                        server,
+                        activeCookies,
+                        activePrefix,
+                        limit = limit,
+                        fresh = fresh
+                    )
                 }
                 lastFaceReviewCountCheckMs = System.currentTimeMillis()
                 _faceReviewPendingCount.value = if (overview.enabled) overview.totalPending.coerceAtLeast(0) else 0
@@ -935,26 +1181,31 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     )
                 }
                 if (result.confirmed > 0) {
-                    cachedXmpPeople = null
-                    val confirmedPaths = decisions
-                        .filter { it.action.equals("confirm", ignoreCase = true) }
+                    val succeededSet = result.succeededIds.toSet()
+                    val failedSet = result.failedIds.toSet()
+                    val confirmedDecisions = decisions.filter { d ->
+                        d.action.equals("confirm", ignoreCase = true) &&
+                            when {
+                                succeededSet.isNotEmpty() -> succeededSet.contains(d.id)
+                                failedSet.isNotEmpty() -> !failedSet.contains(d.id)
+                                else -> true
+                            }
+                    }
+                    mergePeopleIntoCache(confirmedDecisions.mapNotNull { it.name })
+                    val confirmedPaths = confirmedDecisions
                         .map { PiGalleryApi.cleanServerPath(it.relativePath) }
                         .filter { it.isNotEmpty() }
                         .distinct()
                     if (confirmedPaths.isNotEmpty()) {
-                        invalidateAndReloadMedia(confirmedPaths)
-                        confirmedPaths
+                        // Bump reload versions and evict face crops/directory HTTP entries without
+                        // forcing Coil to re-download hundreds of unchanged full-res gallery JPEGs.
+                        invalidateAndReloadMedia(confirmedPaths, evictImageBitmaps = false)
+                        val affectedDirs = confirmedPaths
                             .map { it.substringBeforeLast('/', "") }
-                            .distinct()
-                            .take(5)
-                            .forEach { dirPath ->
-                                refreshDirectoryFromServerForMedia(
-                                    if (dirPath.isEmpty()) "dummy" else "$dirPath/dummy"
-                                )
-                            }
-                    }
-                    viewModelScope.launch(Dispatchers.Main.immediate) {
-                        refreshAfterXmpChanges(includePersons = true)
+                            .toSet()
+                        scheduleDebouncedXmpSync(affectedDirs = affectedDirs, includePersons = true)
+                    } else {
+                        scheduleDebouncedXmpSync(affectedDirs = emptySet(), includePersons = true)
                     }
                 }
                 result
@@ -1015,10 +1266,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 val imgH = prevMeta.size?.height ?: 0
                 updatedFaces.map { f ->
                     val box = if (imgW > 0 && imgH > 0) {
-                        val bw = (f.w * imgW).toInt().coerceAtLeast(1)
-                        val bh = (f.h * imgH).toInt().coerceAtLeast(1)
-                        val bl = ((f.x - f.w / 2f) * imgW).toInt().coerceAtLeast(0)
-                        val bt = ((f.y - f.h / 2f) * imgH).toInt().coerceAtLeast(0)
+                        val bw = (f.w * imgW).toInt().coerceIn(1, imgW)
+                        val bh = (f.h * imgH).toInt().coerceIn(1, imgH)
+                        val bl = ((f.x - f.w / 2f) * imgW).toInt().coerceIn(0, (imgW - bw).coerceAtLeast(0))
+                        val bt = ((f.y - f.h / 2f) * imgH).toInt().coerceIn(0, (imgH - bh).coerceAtLeast(0))
                         com.example.data.ApiFaceBox(width = bw, height = bh, left = bl, top = bt)
                     } else null
                     com.example.data.ApiFace(name = f.name, box = box)
@@ -1071,12 +1322,91 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    internal fun mergeTagsIntoTaxonomyCache(
+        newlyAdded: List<String>,
+        allUpdatedTags: List<String>,
+        updatedLastFive: List<String>
+    ) {
+        val current = cachedXmpTaxonomy ?: return
+        val existingLower = current.allTags.map { it.lowercase() }.toMutableSet()
+        val mergedTags = current.allTags.toMutableList()
+        val mergedCounts = current.counts.toMutableMap()
+        (newlyAdded + allUpdatedTags).forEach { raw ->
+            val tag = raw.trim()
+            if (tag.isNotEmpty() && existingLower.add(tag.lowercase())) {
+                mergedTags.add(tag)
+            }
+        }
+        newlyAdded.forEach { raw ->
+            val tag = raw.trim()
+            if (tag.isNotEmpty()) {
+                mergedCounts[tag] = (mergedCounts[tag] ?: 0) + 1
+            }
+        }
+        cachedXmpTaxonomy = current.copy(
+            allTags = mergedTags,
+            counts = mergedCounts,
+            lastFive = updatedLastFive
+        )
+    }
+
+    internal fun mergePeopleIntoCache(confirmedNames: List<String>) {
+        val cleanNames = confirmedNames.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleanNames.isEmpty()) return
+        val current = cachedXmpPeople ?: return
+        val updated = current.toMutableList()
+        val indexByLower = updated.withIndex().associate { it.value.name.lowercase() to it.index }.toMutableMap()
+        cleanNames.forEach { name ->
+            val key = name.lowercase()
+            val idx = indexByLower[key]
+            if (idx != null) {
+                val existing = updated[idx]
+                updated[idx] = existing.copy(count = existing.count + 1)
+            } else {
+                indexByLower[key] = updated.size
+                updated.add(com.example.data.XmpKnownPerson(name = name, count = 1))
+            }
+        }
+        cachedXmpPeople = updated
+    }
+
+    private fun scheduleDebouncedXmpSync(
+        affectedDirs: Set<String>,
+        includePersons: Boolean,
+        debounceMs: Long = 500L
+    ) {
+        xmpPendingSyncDirs.addAll(affectedDirs)
+        if (includePersons) {
+            xmpPendingIncludePersons.set(true)
+        }
+        xmpSyncDebounceJob?.cancel()
+        xmpSyncDebounceJob = viewModelScope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(debounceMs)
+            val dirsToSync = xmpPendingSyncDirs.toSet()
+            xmpPendingSyncDirs.clear()
+            val syncPersons = xmpPendingIncludePersons.getAndSet(false)
+            dirsToSync.take(6).forEach { dirPath ->
+                refreshDirectoryFromServerForMedia(if (dirPath.isEmpty()) "dummy" else "$dirPath/dummy")
+            }
+            kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
+                refreshAfterXmpChanges(
+                    includePersons = syncPersons,
+                    affectedDirs = dirsToSync,
+                    skipCurrentDirRefresh = dirsToSync.contains(currentPath)
+                )
+            }
+        }
+    }
+
     /**
      * Evicts Coil memory/disk cache entries and OkHttp HTTP cache entries for the given media paths,
      * and bumps [mediaReloadVersions] so MediaViewerDialog and editors immediately reload fresh pixels.
      */
     @OptIn(coil.annotation.ExperimentalCoilApi::class)
-    fun invalidateAndReloadMedia(relativePaths: List<String>) {
+    fun invalidateAndReloadMedia(
+        relativePaths: List<String>,
+        evictImageBitmaps: Boolean = true
+    ) {
         val cleanPaths = relativePaths
             .map { PiGalleryApi.cleanServerPath(it) }
             .filter { it.isNotEmpty() }
@@ -1088,15 +1418,20 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val memCache = loader?.memoryCache
         val diskCache = loader?.diskCache
 
-        val allKnownMedia = buildList {
-            _selectedMedia.value?.let { add(it) }
-            addAll(_activeMediaList.value)
-            (_galleryState.value as? GalleryUiState.Success)?.directory?.media?.let { addAll(it) }
-            (_albumContentState.value as? GalleryUiState.Success)?.directory?.media?.let { addAll(it) }
-            (_personContentState.value as? GalleryUiState.Success)?.directory?.media?.let { addAll(it) }
+        // Pre-index known media once: O(M + P) instead of O(P * M) on large batches
+        val mediaByRelPathLower: Map<String, List<ApiMedia>> = if (evictImageBitmaps) {
+            buildList {
+                _selectedMedia.value?.let { add(it) }
+                addAll(_activeMediaList.value)
+                (_galleryState.value as? GalleryUiState.Success)?.directory?.media?.let { addAll(it) }
+                (_albumContentState.value as? GalleryUiState.Success)?.directory?.media?.let { addAll(it) }
+                (_personContentState.value as? GalleryUiState.Success)?.directory?.media?.let { addAll(it) }
+            }.groupBy { PiGalleryApi.cleanServerPath(getXmpRelativePath(it)).lowercase() }
+        } else {
+            emptyMap()
         }
 
-        val httpEvictTargets = mutableListOf<String>()
+        val httpEvictTargets = LinkedHashSet<String>()
         val updatedVersions = _mediaReloadVersions.value.toMutableMap()
         val nowStamp = System.currentTimeMillis()
 
@@ -1104,33 +1439,36 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             val prevVer = updatedVersions[rel] ?: 0L
             updatedVersions[rel] = maxOf(prevVer + 1L, nowStamp)
 
-            val encodedRel = com.example.data.XmpEditorHelper.encodeMediaPathSegments(rel)
-            if (encodedRel.isNotEmpty()) {
-                httpEvictTargets.add(encodedRel)
-            }
             val parentDir = rel.substringBeforeLast('/', "")
             val encodedParent = com.example.data.XmpEditorHelper.encodeMediaPathSegments(parentDir)
             httpEvictTargets.add("/gallery/content/$encodedParent")
 
             val keysToEvict = mutableSetOf(
-                "xmp_preview_${rel}_thumb",
-                "xmp_preview_${rel}_1280",
                 "face_crop_${rel}_s320",
                 "face_crop_${rel}_s640"
             )
             if (prevVer > 0L) {
-                keysToEvict.add("xmp_preview_${rel}_thumb_v$prevVer")
-                keysToEvict.add("xmp_preview_${rel}_1280_v$prevVer")
                 keysToEvict.add("face_crop_${rel}_v${prevVer}_s320")
                 keysToEvict.add("face_crop_${rel}_v${prevVer}_s640")
             }
-            val previewThumbUrl = getXmpPreviewUrl(rel)
-            val previewHdUrl = getXmpPreviewUrl(rel, minSize = 1280)
-            if (previewThumbUrl.isNotBlank()) keysToEvict.add(previewThumbUrl)
-            if (previewHdUrl.isNotBlank()) keysToEvict.add(previewHdUrl)
 
-            allKnownMedia.filter { PiGalleryApi.cleanServerPath(getXmpRelativePath(it)).equals(rel, ignoreCase = true) }
-                .forEach { media ->
+            if (evictImageBitmaps) {
+                val encodedRel = com.example.data.XmpEditorHelper.encodeMediaPathSegments(rel)
+                if (encodedRel.isNotEmpty()) {
+                    httpEvictTargets.add(encodedRel)
+                }
+                keysToEvict.add("xmp_preview_${rel}_thumb")
+                keysToEvict.add("xmp_preview_${rel}_1280")
+                if (prevVer > 0L) {
+                    keysToEvict.add("xmp_preview_${rel}_thumb_v$prevVer")
+                    keysToEvict.add("xmp_preview_${rel}_1280_v$prevVer")
+                }
+                val previewThumbUrl = getXmpPreviewUrl(rel)
+                val previewHdUrl = getXmpPreviewUrl(rel, minSize = 1280)
+                if (previewThumbUrl.isNotBlank()) keysToEvict.add(previewThumbUrl)
+                if (previewHdUrl.isNotBlank()) keysToEvict.add(previewHdUrl)
+
+                mediaByRelPathLower[rel.lowercase()].orEmpty().forEach { media ->
                     keysToEvict.add("thumb_${media.id}_${media.name}")
                     val thumbUrl = getThumbnailUrl(media)
                     val preloadUrl = getPreloadMediaUrl(media)
@@ -1144,6 +1482,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         if (originalUrl.isNotBlank()) keysToEvict.add("${originalUrl}_v$prevVer")
                     }
                 }
+            }
 
             keysToEvict.forEach { key ->
                 runCatching { memCache?.remove(coil.memory.MemoryCache.Key(key)) }
@@ -1152,7 +1491,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
 
         if (httpEvictTargets.isNotEmpty()) {
-            api.evictUrlsFromHttpCache(*httpEvictTargets.distinct().toTypedArray())
+            api.evictUrlsFromHttpCache(*httpEvictTargets.toTypedArray())
         }
         _mediaReloadVersions.value = updatedVersions
     }
@@ -1161,8 +1500,15 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
      * Fetches the saved media's parent directory directly from PiGallery2 (bypassing HTTP & delta
      * caches) so PiGallery2's DB re-indexes/serves updated metadata and reconciles viewer state.
      */
-    private fun refreshDirectoryFromServerForMedia(relativePath: String) {
+    private fun refreshDirectoryFromServerForMedia(
+        relativePath: String,
+        preserveLocalIfUnsynced: Boolean = false,
+        fallbackTags: List<String>? = null,
+        fallbackRating: Int? = null,
+        fallbackFaces: List<com.example.data.XmpFaceRegion>? = null
+    ) {
         val cleanTarget = PiGalleryApi.cleanServerPath(relativePath)
+        val cleanTargetLower = cleanTarget.lowercase()
         val parentDir = cleanTarget.substringBeforeLast('/', "")
         val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
         if (server.isBlank()) return
@@ -1182,7 +1528,41 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 if (!freshDir.notModified) {
                     cachedFolderDirectories.put(folderCacheKey(parentDir), freshDir)
                     val freshMediaList = freshDir.media.orEmpty().map { m ->
-                        if (m.parentPath.isNullOrEmpty() && parentDir.isNotEmpty()) m.copy(parentPath = parentDir) else m
+                        val withParent = if (m.parentPath.isNullOrEmpty() && parentDir.isNotEmpty()) {
+                            m.copy(parentPath = parentDir)
+                        } else {
+                            m
+                        }
+                        if (preserveLocalIfUnsynced &&
+                            PiGalleryApi.cleanServerPath(getXmpRelativePath(withParent)).equals(cleanTargetLower, ignoreCase = true)
+                        ) {
+                            val prevMeta = withParent.metadata ?: com.example.data.ApiMediaMetadata()
+                            val mappedFaces = if (fallbackFaces != null) {
+                                val imgW = prevMeta.size?.width ?: 0
+                                val imgH = prevMeta.size?.height ?: 0
+                                fallbackFaces.map { f ->
+                                    val box = if (imgW > 0 && imgH > 0) {
+                                        val bw = (f.w * imgW).toInt().coerceIn(1, imgW)
+                                        val bh = (f.h * imgH).toInt().coerceIn(1, imgH)
+                                        val bl = ((f.x - f.w / 2f) * imgW).toInt().coerceIn(0, (imgW - bw).coerceAtLeast(0))
+                                        val bt = ((f.y - f.h / 2f) * imgH).toInt().coerceIn(0, (imgH - bh).coerceAtLeast(0))
+                                        com.example.data.ApiFaceBox(width = bw, height = bh, left = bl, top = bt)
+                                    } else null
+                                    com.example.data.ApiFace(name = f.name, box = box)
+                                }
+                            } else {
+                                prevMeta.faces
+                            }
+                            withParent.copy(
+                                metadata = prevMeta.copy(
+                                    keywords = fallbackTags ?: prevMeta.keywords,
+                                    rating = fallbackRating ?: prevMeta.rating,
+                                    faces = mappedFaces
+                                )
+                            )
+                        } else {
+                            withParent
+                        }
                     }
                     if (freshMediaList.isNotEmpty()) {
                         repo.saveDirectory(parentDir, freshMediaList)
@@ -1210,6 +1590,20 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                                 _activeMediaList.value = reconciled
                             }
                         }
+                        // If user is currently viewing this exact folder in Gallery, apply fresh server data
+                        // directly instead of issuing a second duplicate directory fetch.
+                        if (_activeTab.value == ActiveTab.GALLERY &&
+                            galleryViewMode.value == GalleryViewMode.FOLDER &&
+                            !isFlattened.value &&
+                            searchQuery.value.isEmpty() &&
+                            currentPath == parentDir
+                        ) {
+                            val updatedDir = freshDir.copy(media = freshMediaList)
+                            emitGallerySuccessIfChanged(
+                                sortDirectory(updatedDir),
+                                buildGalleryContextKey(path = parentDir)
+                            )
+                        }
                     }
                 }
             } catch (_: Exception) {
@@ -1218,18 +1612,36 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun refreshAfterXmpChanges(includePersons: Boolean = false) {
-        cachedFolderDirectories.evictAll()
+    fun refreshAfterXmpChanges(
+        includePersons: Boolean = false,
+        affectedDirs: Set<String> = emptySet(),
+        skipCurrentDirRefresh: Boolean = false
+    ) {
+        if (affectedDirs.isEmpty()) {
+            cachedFolderDirectories.evictAll()
+        } else {
+            affectedDirs.forEach { dir ->
+                cachedFolderDirectories.remove(folderCacheKey(dir))
+            }
+        }
         cachedAlbumDirectories.evictAll()
-        cachedPersonDirectories.evictAll()
+        if (includePersons) {
+            cachedPersonDirectories.evictAll()
+        }
         when (_activeTab.value) {
-            ActiveTab.GALLERY -> refreshCurrentDirectory()
+            ActiveTab.GALLERY -> {
+                if (!skipCurrentDirRefresh) {
+                    refreshCurrentDirectory()
+                }
+            }
             ActiveTab.ALBUMS -> {
                 _selectedAlbum.value?.let { refreshAlbumContent(it) } ?: refreshAlbums()
             }
             ActiveTab.PERSONS -> {
-                _selectedPerson.value?.let { refreshPersonContent(it) }
-                refreshPersons()
+                if (includePersons) {
+                    _selectedPerson.value?.let { refreshPersonContent(it) }
+                    refreshPersons()
+                }
             }
             ActiveTab.FACE_REVIEW -> Unit
             ActiveTab.REDISCOVER -> refreshRediscover()
@@ -1799,10 +2211,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
         if (prefs.isLoggedIn && prefs.serverUrl.isNotEmpty()) {
             try {
-                refreshUserPermissions(force = true)
                 loadCurrentDirectory()
                 loadAlbums()
                 loadRediscover()
+                refreshUserPermissions(force = true)
             } catch (e: Exception) {
                 // Safe fallback
             }
@@ -1838,6 +2250,23 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onCleared() {
         super.onCleared()
+        directoryLoadJob?.cancel()
+        backgroundSyncJob?.cancel()
+        dateIndexJob?.cancel()
+        urlProbeJob?.cancel()
+        suggestionsJob?.cancel()
+        shareJob?.cancel()
+        personsLoadJob?.cancel()
+        personContentJob?.cancel()
+        albumsLoadJob?.cancel()
+        albumContentJob?.cancel()
+        rediscoverLoadJob?.cancel()
+        faceReviewBackgroundJob?.cancel()
+        faceReviewTabLoadJob?.cancel()
+        xmpCapabilityBackgroundJob?.cancel()
+        xmpSyncDebounceJob?.cancel()
+        xmpPendingSyncDirs.clear()
+        xmpPendingIncludePersons.set(false)
         networkCallback?.let { cb ->
             try {
                 val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
@@ -1868,10 +2297,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         serverUrl = server,
                         cookies = activeCookies,
                         apiPrefix = activePrefix,
-                        throwOnUnauthorized = requiresAuth
+                        throwOnUnauthorized = requiresAuth,
+                        includeXmpCapabilities = false
                     )
                 }
                 syncPermissionStateFlows()
+                scheduleBackgroundXmpCapabilityCheck()
             } catch (_: Exception) {
                 // Keep previously known permissions if session/config check fails transiently
             }
@@ -1901,11 +2332,25 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             if (previousTab == ActiveTab.PERSONS) {
                 _isPersonsSearchActive.value = false
             }
+            if (previousTab == ActiveTab.FACE_REVIEW) {
+                _faceReviewTabState.value = _faceReviewTabState.value.copy(isPersonSearchActive = false)
+            }
         }
 
         // Tapping an already-active tab returns from detail view (or active search) to its overview list
         if (previousTab == tab) {
             when (tab) {
+                ActiveTab.GALLERY -> {
+                    if (isSearchActive.value) {
+                        toggleSearchActive()
+                    } else if (searchQuery.value.isNotEmpty()) {
+                        setSearchQuery("")
+                    } else if (_pathHistory.value.size > 1) {
+                        cacheCurrentDisplayedFolderIfApplicable()
+                        _pathHistory.value = initialPathStackForMode(galleryViewMode.value)
+                        loadCurrentDirectory()
+                    }
+                }
                 ActiveTab.ALBUMS -> {
                     if (_selectedAlbum.value != null) {
                         selectAlbum(null)
@@ -1918,6 +2363,23 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         clearSelectedPerson()
                     } else if (_isPersonsSearchActive.value || _personsFilterQuery.value.isNotEmpty()) {
                         setPersonsSearchActive(active = false, clearQueryOnClose = true)
+                    }
+                }
+                ActiveTab.FACE_REVIEW -> {
+                    val cur = _faceReviewTabState.value
+                    if (cur.route != FaceReviewRoute.Overview) {
+                        _faceReviewTabState.value = cur.copy(
+                            route = FaceReviewRoute.Overview,
+                            selectedIds = emptySet(),
+                            fullPhotoItemIds = emptySet(),
+                            assignPersonInput = "",
+                            showOtherPersonBar = false
+                        )
+                    } else if (cur.isPersonSearchActive || cur.personSearchQuery.isNotEmpty()) {
+                        _faceReviewTabState.value = cur.copy(
+                            isPersonSearchActive = false,
+                            personSearchQuery = ""
+                        )
                     }
                 }
                 else -> {}
@@ -1942,10 +2404,14 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 }
                 ActiveTab.PERSONS -> {
                     refreshUserPermissions(force = false)
-                    refreshFaceReviewPendingCount(force = false)
                     if (_personsState.value !is PersonsUiState.Success) {
                         loadPersons()
                     }
+                    scheduleFaceReviewPendingCountRefresh(
+                        waitForPrimaryContent = false,
+                        delayMs = 1_500L,
+                        force = false
+                    )
                 }
                 ActiveTab.FACE_REVIEW -> {
                     refreshUserPermissions(force = false)
@@ -1963,7 +2429,14 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun navigateBackFromSettings() {
-        val target = _previousNonSettingsTab.value.takeIf { it != ActiveTab.SETTINGS } ?: ActiveTab.GALLERY
+        val rawTarget = _previousNonSettingsTab.value.takeIf { it != ActiveTab.SETTINGS } ?: ActiveTab.GALLERY
+        val target = if (rawTarget == ActiveTab.FACE_REVIEW &&
+            (!isXmpEditorEnabled.value || _faceReviewPendingCount.value <= 0 || !tvCapabilities().allowXmpMetadataEditor)
+        ) {
+            ActiveTab.PERSONS
+        } else {
+            rawTarget
+        }
         setActiveTab(target)
     }
 
@@ -3192,11 +3665,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun refreshCurrentDirectory() {
+        val refreshSeq = galleryRefreshTimeoutSeq.incrementAndGet()
         _isRefreshing.value = true
         // Safety timeout so refresh indicator is guaranteed to dismiss within 12 seconds max
         viewModelScope.launch {
             kotlinx.coroutines.delay(12_000L)
-            if (_isRefreshing.value) {
+            if (galleryRefreshTimeoutSeq.get() == refreshSeq && _isRefreshing.value) {
                 _isRefreshing.value = false
             }
         }
@@ -3534,6 +4008,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             _galleryState.value = GalleryUiState.Loading
         }
 
+        val currentLoadSeq = directoryLoadSeq.incrementAndGet()
         directoryLoadJob?.cancel()
         directoryLoadJob = viewModelScope.launch(Dispatchers.IO) {
             val alreadyShowingSameContext = initialAlreadyShowingSameContext || restoredSynchronously
@@ -3956,6 +4431,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (currentLoadSeq != directoryLoadSeq.get()) return@launch
                 // Offline fallback for uncached folder views: show Room-cached media if available
                 val currentMatches = (_galleryState.value as? GalleryUiState.Success)?.contextKey == requestContextKey
                 if (!currentMatches && searchQuery.value.isEmpty() && !isFlattened.value && galleryViewMode.value == GalleryViewMode.FOLDER) {
@@ -3973,12 +4449,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
                 handleApiError(e) { msg ->
-                    if (!currentMatches && _galleryState.value !is GalleryUiState.Success) {
+                    if (currentLoadSeq == directoryLoadSeq.get() && !currentMatches && _galleryState.value !is GalleryUiState.Success) {
                         _galleryState.value = GalleryUiState.Error(msg.ifEmpty { str(R.string.failed_fetch_gallery) })
                     }
                 }
             } finally {
-                if (!isDateOrFlattened) {
+                if (!isDateOrFlattened && currentLoadSeq == directoryLoadSeq.get()) {
                     _isRefreshing.value = false
                 }
             }
@@ -4038,14 +4514,37 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             setPersonsSearchActive(active = false, clearQueryOnClose = true)
             return true
         }
+        // If Face Review detail view or search is active, return to overview / close search first
+        if (_activeTab.value == ActiveTab.FACE_REVIEW) {
+            val cur = _faceReviewTabState.value
+            if (cur.route != FaceReviewRoute.Overview) {
+                _faceReviewTabState.value = cur.copy(
+                    route = FaceReviewRoute.Overview,
+                    selectedIds = emptySet(),
+                    fullPhotoItemIds = emptySet(),
+                    assignPersonInput = "",
+                    showOtherPersonBar = false
+                )
+                return true
+            }
+            if (cur.isPersonSearchActive || cur.personSearchQuery.isNotEmpty()) {
+                _faceReviewTabState.value = cur.copy(
+                    isPersonSearchActive = false,
+                    personSearchQuery = ""
+                )
+                return true
+            }
+        }
 
-        val currentStack = _pathHistory.value.toMutableList()
-        if (currentStack.size > 1) {
-            cacheCurrentDisplayedFolderIfApplicable()
-            currentStack.removeAt(currentStack.size - 1)
-            _pathHistory.value = currentStack
-            loadCurrentDirectory()
-            return true // handled back navigation
+        if (_activeTab.value == ActiveTab.GALLERY) {
+            val currentStack = _pathHistory.value.toMutableList()
+            if (currentStack.size > 1) {
+                cacheCurrentDisplayedFolderIfApplicable()
+                currentStack.removeAt(currentStack.size - 1)
+                _pathHistory.value = currentStack
+                loadCurrentDirectory()
+                return true // handled back navigation
+            }
         }
         return false // let OS handle back
     }
@@ -4067,18 +4566,20 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     
     // --- Persons Functionality ---
     fun loadPersons() {
-        val server = prefs.serverUrl ?: run {
+        val server = prefs.serverUrl
+        if (server.isEmpty()) {
             _personsState.value = PersonsUiState.Error(str(R.string.no_server_configured))
             return
         }
-        val cookies = prefs.cookies
-        val apiPrefix = prefs.apiPrefix
+        val requestSeq = personsLoadSeq.incrementAndGet()
+        personsLoadJob?.cancel()
         _personsState.value = PersonsUiState.Loading
-        viewModelScope.launch(Dispatchers.IO) {
+        personsLoadJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 val backendPersons = executeAuthenticated { activeCookies, activePrefix ->
                     api.getPersons(server, activeCookies, activePrefix)
                 }
+                if (requestSeq != personsLoadSeq.get()) return@launch
                 val localFavs = prefs.getFavoritePersons()
                 
                 // Synchronize and construct the final person list
@@ -4094,10 +4595,18 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     person.copy(isFavourite = isLocalFav || isBackendFav)
                 }
 
-                _personsState.value = PersonsUiState.Success(sortPersons(persons))
+                if (requestSeq == personsLoadSeq.get()) {
+                    _personsState.value = PersonsUiState.Success(sortPersons(persons))
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                handleApiError(e) { msg ->
-                    _personsState.value = PersonsUiState.Error(msg.ifEmpty { str(R.string.failed_fetch_persons) })
+                if (requestSeq == personsLoadSeq.get()) {
+                    handleApiError(e) { msg ->
+                        if (requestSeq == personsLoadSeq.get()) {
+                            _personsState.value = PersonsUiState.Error(msg.ifEmpty { str(R.string.failed_fetch_persons) })
+                        }
+                    }
                 }
             }
         }
@@ -4153,6 +4662,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun clearSelectedPerson() {
+        personContentSeq.incrementAndGet()
+        personContentJob?.cancel()
+        _isPersonContentRefreshing.value = false
         _selectedPerson.value = null
         _personContentState.value = null
     }
@@ -4172,7 +4684,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun loadPersonContent(person: com.example.data.ApiPerson) {
-        val server = prefs.serverUrl ?: return
+        val server = prefs.serverUrl
+        if (server.isEmpty()) return
         val cacheKey = person.name
         val cached = cachedPersonDirectories.get(cacheKey)
         if (cached != null) {
@@ -4180,27 +4693,34 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         } else {
             _personContentState.value = GalleryUiState.Loading
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        val requestSeq = personContentSeq.incrementAndGet()
+        personContentJob?.cancel()
+        personContentJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 val searchQuery = buildPersonSearchQuery(person)
                 val searchQueryJson = api.serializeQuery(searchQuery)
                 val dummyDir = executeAuthenticated { activeCookies, activePrefix ->
                     api.search(server, searchQueryJson, activeCookies, activePrefix)
                 }
+                if (requestSeq != personContentSeq.get()) return@launch
                 val filteredMedia = dummyDir.media.orEmpty().filter { !isMediaFromProtectedFolder(it) }
                 val cleanDir = dummyDir.copy(media = filteredMedia)
                 cachedPersonDirectories.put(cacheKey, cleanDir)
-                if (_selectedPerson.value?.name == person.name) {
+                if (requestSeq == personContentSeq.get() && _selectedPerson.value?.name == person.name) {
                     val sortedDirectory = sortDirectory(cleanDir)
                     val current = _personContentState.value as? GalleryUiState.Success
                     if (current == null || current.directory != sortedDirectory) {
                         _personContentState.value = GalleryUiState.Success(sortedDirectory)
                     }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                if (cached == null) {
+                if (cached == null && requestSeq == personContentSeq.get() && _selectedPerson.value?.name == person.name) {
                     handleApiError(e) { msg ->
-                        _personContentState.value = GalleryUiState.Error(msg.ifEmpty { str(R.string.failed_fetch_person_content) })
+                        if (requestSeq == personContentSeq.get() && _selectedPerson.value?.name == person.name) {
+                            _personContentState.value = GalleryUiState.Error(msg.ifEmpty { str(R.string.failed_fetch_person_content) })
+                        }
                     }
                 }
             }
@@ -4208,19 +4728,26 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun refreshPersons() {
+        val server = prefs.serverUrl
+        if (server.isEmpty()) {
+            _isPersonsRefreshing.value = false
+            return
+        }
+        val requestSeq = personsLoadSeq.incrementAndGet()
+        personsLoadJob?.cancel()
         _isPersonsRefreshing.value = true
         viewModelScope.launch {
             kotlinx.coroutines.delay(12_000L)
-            if (_isPersonsRefreshing.value) {
+            if (personsLoadSeq.get() == requestSeq && _isPersonsRefreshing.value) {
                 _isPersonsRefreshing.value = false
             }
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        personsLoadJob = viewModelScope.launch(Dispatchers.IO) {
             try {
-                val server = prefs.serverUrl ?: return@launch
                 val backendPersons = executeAuthenticated { activeCookies, activePrefix ->
                     api.getPersons(server, activeCookies, activePrefix)
                 }
+                if (requestSeq != personsLoadSeq.get()) return@launch
                 val localFavs = prefs.getFavoritePersons()
                 val persons = backendPersons.map { person ->
                     val isLocalFav = localFavs.contains(person.name)
@@ -4230,38 +4757,63 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     }
                     person.copy(isFavourite = isLocalFav || isBackendFav)
                 }
-                _personsState.value = PersonsUiState.Success(sortPersons(persons))
+                if (requestSeq == personsLoadSeq.get()) {
+                    _personsState.value = PersonsUiState.Success(sortPersons(persons))
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                handleApiError(e)
+                if (requestSeq == personsLoadSeq.get()) {
+                    handleApiError(e)
+                }
             } finally {
-                _isPersonsRefreshing.value = false
+                if (personsLoadSeq.get() == requestSeq) {
+                    _isPersonsRefreshing.value = false
+                }
             }
         }
     }
 
     fun refreshPersonContent(person: com.example.data.ApiPerson) {
+        val server = prefs.serverUrl
+        if (server.isEmpty()) {
+            _isPersonContentRefreshing.value = false
+            return
+        }
+        val requestSeq = personContentSeq.incrementAndGet()
+        personContentJob?.cancel()
         _isPersonContentRefreshing.value = true
         viewModelScope.launch {
             kotlinx.coroutines.delay(12_000L)
-            if (_isPersonContentRefreshing.value) {
+            if (personContentSeq.get() == requestSeq && _isPersonContentRefreshing.value) {
                 _isPersonContentRefreshing.value = false
             }
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        personContentJob = viewModelScope.launch(Dispatchers.IO) {
             try {
-                val server = prefs.serverUrl ?: return@launch
                 val searchQuery = buildPersonSearchQuery(person)
                 val searchQueryJson = api.serializeQuery(searchQuery)
                 val dummyDir = executeAuthenticated { activeCookies, activePrefix ->
                     api.search(server, searchQueryJson, activeCookies, activePrefix)
                 }
+                if (requestSeq != personContentSeq.get()) return@launch
                 val filteredMedia = dummyDir.media.orEmpty().filter { !isMediaFromProtectedFolder(it) }
-                val sortedDirectory = sortDirectory(dummyDir.copy(media = filteredMedia))
-                _personContentState.value = GalleryUiState.Success(sortedDirectory)
+                val cleanDir = dummyDir.copy(media = filteredMedia)
+                cachedPersonDirectories.put(person.name, cleanDir)
+                if (requestSeq == personContentSeq.get() && _selectedPerson.value?.name == person.name) {
+                    val sortedDirectory = sortDirectory(cleanDir)
+                    _personContentState.value = GalleryUiState.Success(sortedDirectory)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                handleApiError(e)
+                if (requestSeq == personContentSeq.get()) {
+                    handleApiError(e)
+                }
             } finally {
-                _isPersonContentRefreshing.value = false
+                if (personContentSeq.get() == requestSeq) {
+                    _isPersonContentRefreshing.value = false
+                }
             }
         }
     }
@@ -4296,17 +4848,27 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             return
         }
 
+        val requestSeq = albumsLoadSeq.incrementAndGet()
+        albumsLoadJob?.cancel()
         _albumsState.value = AlbumsUiState.Loading
-        viewModelScope.launch(Dispatchers.IO) {
+        albumsLoadJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 val albums = executeAuthenticated { activeCookies, activePrefix ->
                     api.getAlbums(server, activeCookies, activePrefix)
                 }
-                _albumsState.value = AlbumsUiState.Success(sortAlbums(albums))
-                reconcileAlbumsWithBackup(server, albums)
+                if (requestSeq == albumsLoadSeq.get()) {
+                    _albumsState.value = AlbumsUiState.Success(sortAlbums(albums))
+                    reconcileAlbumsWithBackup(server, albums)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                handleApiError(e) { msg ->
-                    _albumsState.value = AlbumsUiState.Error(msg.ifEmpty { str(R.string.failed_fetch_albums) })
+                if (requestSeq == albumsLoadSeq.get()) {
+                    handleApiError(e) { msg ->
+                        if (requestSeq == albumsLoadSeq.get()) {
+                            _albumsState.value = AlbumsUiState.Error(msg.ifEmpty { str(R.string.failed_fetch_albums) })
+                        }
+                    }
                 }
             }
         }
@@ -4641,12 +5203,16 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         if (album != null) {
             loadAlbumContent(album)
         } else {
+            albumContentSeq.incrementAndGet()
+            albumContentJob?.cancel()
+            _isAlbumContentRefreshing.value = false
             _albumContentState.value = null
         }
     }
 
     private fun loadAlbumContent(album: ApiAlbum) {
         val server = prefs.serverUrl
+        if (server.isEmpty()) return
         val query = album.searchQuery ?: return
         val cacheKey = "${album.id}_${album.name}"
         val cached = cachedAlbumDirectories.get(cacheKey)
@@ -4655,26 +5221,33 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         } else {
             _albumContentState.value = GalleryUiState.Loading
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        val requestSeq = albumContentSeq.incrementAndGet()
+        albumContentJob?.cancel()
+        albumContentJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 val queryJson = api.serializeQuery(query)
                 val directory = executeAuthenticated { activeCookies, activePrefix ->
                     api.search(server, queryJson, activeCookies, activePrefix)
                 }
+                if (requestSeq != albumContentSeq.get()) return@launch
                 val filteredMedia = directory.media.orEmpty().filter { !isMediaFromProtectedFolder(it) }
                 val cleanDir = directory.copy(media = filteredMedia)
                 cachedAlbumDirectories.put(cacheKey, cleanDir)
-                if (_selectedAlbum.value?.id == album.id && _selectedAlbum.value?.name == album.name) {
+                if (requestSeq == albumContentSeq.get() && _selectedAlbum.value?.id == album.id && _selectedAlbum.value?.name == album.name) {
                     val sortedDirectory = sortDirectory(cleanDir)
                     val current = _albumContentState.value as? GalleryUiState.Success
                     if (current == null || current.directory != sortedDirectory) {
                         _albumContentState.value = GalleryUiState.Success(sortedDirectory)
                     }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                if (cached == null) {
+                if (cached == null && requestSeq == albumContentSeq.get() && _selectedAlbum.value?.id == album.id && _selectedAlbum.value?.name == album.name) {
                     handleApiError(e) { msg ->
-                        _albumContentState.value = GalleryUiState.Error(msg.ifEmpty { str(R.string.failed_load_album_content) })
+                        if (requestSeq == albumContentSeq.get() && _selectedAlbum.value?.id == album.id && _selectedAlbum.value?.name == album.name) {
+                            _albumContentState.value = GalleryUiState.Error(msg.ifEmpty { str(R.string.failed_load_album_content) })
+                        }
                     }
                 }
             }
@@ -4682,56 +5255,84 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun refreshAlbums() {
+        val server = prefs.serverUrl
+        if (server.isEmpty()) {
+            _isAlbumsRefreshing.value = false
+            return
+        }
+        val requestSeq = albumsLoadSeq.incrementAndGet()
+        albumsLoadJob?.cancel()
         _isAlbumsRefreshing.value = true
         viewModelScope.launch {
             kotlinx.coroutines.delay(12_000L)
-            if (_isAlbumsRefreshing.value) {
+            if (albumsLoadSeq.get() == requestSeq && _isAlbumsRefreshing.value) {
                 _isAlbumsRefreshing.value = false
             }
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        albumsLoadJob = viewModelScope.launch(Dispatchers.IO) {
             try {
-                val server = prefs.serverUrl
-                if (server.isNotEmpty()) {
-                    val albums = executeAuthenticated { activeCookies, activePrefix ->
-                        api.getAlbums(server, activeCookies, activePrefix)
-                    }
+                val albums = executeAuthenticated { activeCookies, activePrefix ->
+                    api.getAlbums(server, activeCookies, activePrefix)
+                }
+                if (requestSeq == albumsLoadSeq.get()) {
                     _albumsState.value = AlbumsUiState.Success(sortAlbums(albums))
                     reconcileAlbumsWithBackup(server, albums)
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                handleApiError(e) {}
+                if (requestSeq == albumsLoadSeq.get()) {
+                    handleApiError(e) {}
+                }
             } finally {
-                _isAlbumsRefreshing.value = false
+                if (albumsLoadSeq.get() == requestSeq) {
+                    _isAlbumsRefreshing.value = false
+                }
             }
         }
     }
 
     fun refreshAlbumContent(album: ApiAlbum) {
         val query = album.searchQuery ?: return
+        val server = prefs.serverUrl
+        if (server.isEmpty()) {
+            _isAlbumContentRefreshing.value = false
+            return
+        }
+        val cacheKey = "${album.id}_${album.name}"
+        val requestSeq = albumContentSeq.incrementAndGet()
+        albumContentJob?.cancel()
         _isAlbumContentRefreshing.value = true
         viewModelScope.launch {
             kotlinx.coroutines.delay(12_000L)
-            if (_isAlbumContentRefreshing.value) {
+            if (albumContentSeq.get() == requestSeq && _isAlbumContentRefreshing.value) {
                 _isAlbumContentRefreshing.value = false
             }
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        albumContentJob = viewModelScope.launch(Dispatchers.IO) {
             try {
-                val server = prefs.serverUrl
-                if (server.isNotEmpty()) {
-                    val queryJson = api.serializeQuery(query)
-                    val directory = executeAuthenticated { activeCookies, activePrefix ->
-                        api.search(server, queryJson, activeCookies, activePrefix)
-                    }
-                    val filteredMedia = directory.media.orEmpty().filter { !isMediaFromProtectedFolder(it) }
-                    val sortedDirectory = sortDirectory(directory.copy(media = filteredMedia))
+                val queryJson = api.serializeQuery(query)
+                val directory = executeAuthenticated { activeCookies, activePrefix ->
+                    api.search(server, queryJson, activeCookies, activePrefix)
+                }
+                if (requestSeq != albumContentSeq.get()) return@launch
+                val filteredMedia = directory.media.orEmpty().filter { !isMediaFromProtectedFolder(it) }
+                val cleanDir = directory.copy(media = filteredMedia)
+                cachedAlbumDirectories.put(cacheKey, cleanDir)
+                if (requestSeq == albumContentSeq.get() && _selectedAlbum.value?.id == album.id && _selectedAlbum.value?.name == album.name) {
+                    val sortedDirectory = sortDirectory(cleanDir)
                     _albumContentState.value = GalleryUiState.Success(sortedDirectory)
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                handleApiError(e)
+                if (requestSeq == albumContentSeq.get()) {
+                    handleApiError(e)
+                }
             } finally {
-                _isAlbumContentRefreshing.value = false
+                if (albumContentSeq.get() == requestSeq) {
+                    _isAlbumContentRefreshing.value = false
+                }
             }
         }
     }
@@ -4780,14 +5381,24 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             return
         }
 
+        val requestSeq = rediscoverLoadSeq.incrementAndGet()
+        rediscoverLoadJob?.cancel()
         _rediscoverState.value = RediscoverUiState.Loading
-        viewModelScope.launch(Dispatchers.IO) {
+        rediscoverLoadJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 val grouped = fetchRediscoverGrouped(server, days)
-                _rediscoverState.value = RediscoverUiState.Success(grouped)
+                if (requestSeq == rediscoverLoadSeq.get()) {
+                    _rediscoverState.value = RediscoverUiState.Success(grouped)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                handleApiError(e) { msg ->
-                    _rediscoverState.value = RediscoverUiState.Error(msg.ifEmpty { str(R.string.failed_load_rediscover) })
+                if (requestSeq == rediscoverLoadSeq.get()) {
+                    handleApiError(e) { msg ->
+                        if (requestSeq == rediscoverLoadSeq.get()) {
+                            _rediscoverState.value = RediscoverUiState.Error(msg.ifEmpty { str(R.string.failed_load_rediscover) })
+                        }
+                    }
                 }
             }
         }
@@ -4800,21 +5411,31 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             _isRediscoverRefreshing.value = false
             return
         }
+        val requestSeq = rediscoverLoadSeq.incrementAndGet()
+        rediscoverLoadJob?.cancel()
         _isRediscoverRefreshing.value = true
         viewModelScope.launch {
             kotlinx.coroutines.delay(12_000L)
-            if (_isRediscoverRefreshing.value) {
+            if (rediscoverLoadSeq.get() == requestSeq && _isRediscoverRefreshing.value) {
                 _isRediscoverRefreshing.value = false
             }
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        rediscoverLoadJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 val grouped = fetchRediscoverGrouped(server, days)
-                _rediscoverState.value = RediscoverUiState.Success(grouped)
+                if (requestSeq == rediscoverLoadSeq.get()) {
+                    _rediscoverState.value = RediscoverUiState.Success(grouped)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                handleApiError(e)
+                if (requestSeq == rediscoverLoadSeq.get()) {
+                    handleApiError(e)
+                }
             } finally {
-                _isRediscoverRefreshing.value = false
+                if (rediscoverLoadSeq.get() == requestSeq) {
+                    _isRediscoverRefreshing.value = false
+                }
             }
         }
     }
@@ -4850,6 +5471,11 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     fun setShowDirectoryItemCount(value: Boolean) {
         prefs.showDirectoryItemCount = value
         showDirectoryItemCount.value = value
+    }
+
+    fun setShowTagBadge(value: Boolean) {
+        prefs.showTagBadge = value
+        showTagBadge.value = value
     }
 
     fun setItemsPerRow(value: Int) {
@@ -5095,8 +5721,13 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     putExtra(Intent.EXTRA_STREAM, uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
+                val chooser = Intent.createChooser(intent, str(R.string.share_media_via)).apply {
+                    if (context !is android.app.Activity) {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                }
                 kotlinx.coroutines.withContext(Dispatchers.Main) {
-                    context.startActivity(Intent.createChooser(intent, str(R.string.share_media_via)))
+                    context.startActivity(chooser)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 _shareProgress.value = -1f
@@ -5125,7 +5756,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         selected.forEach { media ->
             try {
                 val url = getOriginalMediaUrl(media)
-                val safeFileName = media.name.substringAfterLast('/').ifBlank { "media_${media.id ?: 0}" }
+                val safeFileName = sanitizeMediaFileName(media.name, media.id)
                 val request = android.app.DownloadManager.Request(url.toUri())
                     .setTitle(safeFileName)
                     .setDescription(context.getString(R.string.download_description))
@@ -5158,11 +5789,13 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         shareJob = viewModelScope.launch(Dispatchers.IO) {
             _shareProgress.value = 0f
             val uris = mutableListOf<android.net.Uri>()
+            val usedFileNames = mutableSetOf<String>()
             var lastError: Exception? = null
 
             selected.forEachIndexed { index, media ->
                 try {
-                    val file = downloadMediaToCache(context, media) { fileProgress ->
+                    val uniqueFileName = resolveUniqueSafeCacheFileName(media.name, media.id, usedFileNames)
+                    val file = downloadMediaToCache(context, media, targetFileName = uniqueFileName) { fileProgress ->
                         val overallProgress = (index.toFloat() + fileProgress) / selected.size
                         _shareProgress.value = overallProgress
                     }
@@ -5195,20 +5828,57 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         putParcelableArrayListExtra(Intent.EXTRA_STREAM, java.util.ArrayList(uris))
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
-                    context.startActivity(Intent.createChooser(intent, str(R.string.share_photos_via)))
+                    val chooser = Intent.createChooser(intent, str(R.string.share_photos_via)).apply {
+                        if (context !is android.app.Activity) {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    }
+                    context.startActivity(chooser)
                     exitSelectMode()
                 }
             }
         }
     }
 
+    internal fun sanitizeMediaFileName(rawName: String, fallbackId: Int? = null): String {
+        val base = rawName.substringAfterLast('/').substringAfterLast('\\')
+        val cleaned = base
+            .replace("..", "")
+            .replace(Regex("[\\r\\n\\u0000]"), "")
+            .trim()
+        return cleaned.ifBlank { "media_${fallbackId ?: 0}" }
+    }
+
+    internal fun resolveUniqueSafeCacheFileName(
+        rawName: String,
+        fallbackId: Int?,
+        usedNames: MutableSet<String>
+    ): String {
+        val baseSafe = sanitizeMediaFileName(rawName, fallbackId)
+        if (usedNames.add(baseSafe.lowercase())) {
+            return baseSafe
+        }
+        val dotIdx = baseSafe.lastIndexOf('.')
+        val stem = if (dotIdx > 0) baseSafe.substring(0, dotIdx) else baseSafe
+        val ext = if (dotIdx > 0) baseSafe.substring(dotIdx) else ""
+        var suffix = 2
+        while (true) {
+            val candidate = "${stem}_${suffix}${ext}"
+            if (usedNames.add(candidate.lowercase())) {
+                return candidate
+            }
+            suffix++
+        }
+    }
+
     private suspend fun downloadMediaToCache(
         context: Context,
         media: ApiMedia,
+        targetFileName: String? = null,
         onProgress: ((Float) -> Unit)? = null
     ): java.io.File {
         val url = getOriginalMediaUrl(media)
-        val safeName = media.name.substringAfterLast('/').ifBlank { "media_${media.id ?: 0}" }
+        val safeName = targetFileName ?: sanitizeMediaFileName(media.name, media.id)
         val file = java.io.File(context.cacheDir, safeName)
 
         val response = executeAuthenticated { activeCookies, _ ->
@@ -5225,6 +5895,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             }
             val body = resp.body ?: throw IOException("Empty download response")
             val totalBytes = body.contentLength()
+            val coroutineJob = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
             try {
                 body.byteStream().use { inputStream ->
                     java.io.FileOutputStream(file).use { outputStream ->
@@ -5233,6 +5904,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         var totalBytesRead = 0L
 
                         while (inputStream.read(buffer).also { bytesRead = it } != -1) {
+                            if (coroutineJob != null && !coroutineJob.isActive) {
+                                throw kotlinx.coroutines.CancellationException("Media download cancelled")
+                            }
                             outputStream.write(buffer, 0, bytesRead)
                             totalBytesRead += bytesRead
                             if (totalBytes > 0) {
@@ -5496,8 +6170,37 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun logout() {
+        directoryLoadSeq.incrementAndGet()
+        galleryRefreshTimeoutSeq.incrementAndGet()
+        personsLoadSeq.incrementAndGet()
+        personContentSeq.incrementAndGet()
+        albumsLoadSeq.incrementAndGet()
+        albumContentSeq.incrementAndGet()
+        rediscoverLoadSeq.incrementAndGet()
+
         dateIndexJob?.cancel()
+        directoryLoadJob?.cancel()
+        backgroundSyncJob?.cancel()
+        urlProbeJob?.cancel()
+        suggestionsJob?.cancel()
+        shareJob?.cancel()
+        personsLoadJob?.cancel()
+        personContentJob?.cancel()
+        albumsLoadJob?.cancel()
+        albumContentJob?.cancel()
+        rediscoverLoadJob?.cancel()
+
         _isDateIndexLoading.value = false
+        _isRefreshing.value = false
+        _isAlbumsRefreshing.value = false
+        _isAlbumContentRefreshing.value = false
+        _isPersonsRefreshing.value = false
+        _isPersonContentRefreshing.value = false
+        _isRediscoverRefreshing.value = false
+        _shareProgress.value = -1f
+        _activeMediaList.value = emptyList()
+        _mediaReloadVersions.value = emptyMap()
+
         cachedFolderDirectories.evictAll()
         cachedAlbumDirectories.evictAll()
         cachedPersonDirectories.evictAll()
@@ -5550,9 +6253,16 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         searchQuery.value = ""
         showSearchSuggestions.value = false
         isXmpEditorChecking.value = false
+        faceReviewBackgroundJob?.cancel()
+        xmpCapabilityBackgroundJob?.cancel()
+        xmpSyncDebounceJob?.cancel()
+        xmpPendingSyncDirs.clear()
+        xmpPendingIncludePersons.set(false)
         _faceReviewPendingCount.value = 0
+        resetFaceReviewTabState()
         lastFaceReviewCountCheckMs = 0L
         cachedXmpTaxonomy = null
+        cachedXmpTaxonomyFetchedAtMs = 0L
         cachedXmpPeople = null
         syncPermissionStateFlows()
         isFlattened.value = false

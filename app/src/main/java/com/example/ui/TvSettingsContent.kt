@@ -330,6 +330,7 @@ private fun TvDisplayAndThemeSettings(viewModel: GalleryViewModel) {
     val context = LocalContext.current
 
     var showItemCount by remember { mutableStateOf(viewModel.prefs.showDirectoryItemCount) }
+    val showTagBadge by viewModel.showTagBadge.collectAsState()
     var itemsPerRowLandscape by remember { mutableFloatStateOf(viewModel.prefs.itemsPerRowLandscape.toFloat()) }
     var spacing by remember { mutableFloatStateOf(viewModel.prefs.spacing.toFloat()) }
     var cornerRadius by remember { mutableFloatStateOf(viewModel.prefs.cornerRadius.toFloat()) }
@@ -531,6 +532,15 @@ private fun TvDisplayAndThemeSettings(viewModel: GalleryViewModel) {
                 showItemCount = it
                 viewModel.setShowDirectoryItemCount(it)
             }
+        )
+
+        TvSettingsDivider()
+
+        TvSettingsToggleRow(
+            title = stringResource(R.string.show_tag_badge),
+            description = stringResource(R.string.show_tag_badge_desc),
+            checked = showTagBadge,
+            onCheckedChange = { viewModel.setShowTagBadge(it) }
         )
 
         TvSettingsDivider()

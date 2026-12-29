@@ -56,6 +56,7 @@ fun GalleryContentGrid(
     val preferredItemsPerRow = if (isLandscape) itemsPerRowLandscape else itemsPerRowPortrait
     val cornerRadius by viewModel.cornerRadius.collectAsState()
     val showCount by viewModel.showDirectoryItemCount.collectAsState()
+    val showTagBadge by viewModel.showTagBadge.collectAsState()
     val aspectRatio by viewModel.aspectRatio.collectAsState()
 
     val spacingDp = spacing.dp
@@ -304,7 +305,8 @@ fun GalleryContentGrid(
                             onToggleSelect = { if (tvCapabilities.allowMultiSelect) viewModel.toggleSelectMedia(media) },
                             modifier = itemFocusModifier,
                             isFirstOverallMedia = false,
-                            firstItemFocusRequester = null
+                            firstItemFocusRequester = null,
+                            showTagBadge = showTagBadge
                         )
                     }
                 }
@@ -335,7 +337,8 @@ fun GalleryContentGrid(
                         onToggleSelect = { if (tvCapabilities.allowMultiSelect) viewModel.toggleSelectMedia(media) },
                         modifier = itemFocusModifier,
                         isFirstOverallMedia = false,
-                        firstItemFocusRequester = null
+                        firstItemFocusRequester = null,
+                        showTagBadge = showTagBadge
                     )
                 }
             }

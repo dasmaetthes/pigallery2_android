@@ -2,6 +2,9 @@ package com.example.ui
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -52,6 +55,11 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.*
+import com.example.ui.theme.ActionAcceptGreen
+import com.example.ui.theme.ActionOnAcceptGreen
+import com.example.ui.theme.actionRejectBorderColor
+import com.example.ui.theme.actionRejectColor
+import com.example.ui.theme.actionRejectContainerColor
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -66,12 +74,17 @@ private sealed class SelectedFaceTarget {
     data class Draft(val x: Float, val y: Float, val w: Float, val h: Float) : SelectedFaceTarget()
 }
 
+private sealed class PendingEditorExitAction {
+    object Close : PendingEditorExitAction()
+    data class NavigateTo(val targetIndex: Int) : PendingEditorExitAction()
+}
+
 /**
  * Full-featured XMP Metadata Editor modal matching PiGallery2XMPEditor (`xmp-tag-editor.js`):
  * - Photo preview with zoom controls and interactive MWG-RS face boxes (confirmed / suggestion / add face / rescan)
  * - 0–5 star rating
  * - Assigned tags, hierarchical tag autocomplete, Last 5 quick-toggle tags
- * - Unsaved changes guard & Save progress indicator
+ * - Swipe left/right to previous/next photo with a simple unsaved-changes dialog
  */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -79,12 +92,36 @@ fun XmpMetadataEditorDialog(
     media: ApiMedia,
     viewModel: GalleryViewModel,
     onDismiss: () -> Unit,
-    onSaved: () -> Unit = {}
+    onSaved: () -> Unit = {},
+    mediaList: List<ApiMedia> = emptyList(),
+    currentIndex: Int = -1,
+    onNavigateToIndex: ((Int) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val relativePath = remember(media) { viewModel.getXmpRelativePath(media) }
-    val isVideo = media.isVideo
+    val resolvedList = remember(mediaList, media) {
+        if (mediaList.isNotEmpty()) mediaList else listOf(media)
+    }
+    val initialResolvedIndex = remember(resolvedList, currentIndex, media) {
+        when {
+            currentIndex in resolvedList.indices -> currentIndex
+            else -> resolvedList.indexOfFirst { it.id == media.id && it.name == media.name }
+                .takeIf { it >= 0 } ?: 0
+        }
+    }
+    var localIndex by remember(resolvedList) { mutableIntStateOf(initialResolvedIndex) }
+    val resolvedIndex = if (onNavigateToIndex != null) {
+        initialResolvedIndex
+    } else {
+        localIndex.coerceIn(0, resolvedList.lastIndex.coerceAtLeast(0))
+    }
+    val activeMedia = resolvedList.getOrNull(resolvedIndex) ?: media
+    val canNavigate = resolvedList.size > 1
+    val hasPrevious = canNavigate && resolvedIndex > 0
+    val hasNext = canNavigate && resolvedIndex < resolvedList.lastIndex
+
+    val relativePath = remember(activeMedia) { viewModel.getXmpRelativePath(activeMedia) }
+    val isVideo = activeMedia.isVideo
     val lastFivePref by viewModel.xmpEditorLastFiveTags.collectAsState()
     val faceRecCapEnabled by viewModel.isXmpEditorFaceRecognitionEnabled.collectAsState()
     val mediaReloadVersions by viewModel.mediaReloadVersions.collectAsState()
@@ -96,7 +133,8 @@ fun XmpMetadataEditorDialog(
     var loadError by remember { mutableStateOf<String?>(null) }
     var isSaving by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf<String?>(null) }
-    var showUnsavedGuard by remember { mutableStateOf(false) }
+    var pendingExitAction by remember { mutableStateOf<PendingEditorExitAction?>(null) }
+    var swipeDragOffsetPx by remember { mutableFloatStateOf(0f) }
 
     var delimiter by remember { mutableStateOf(viewModel.getXmpDelimiter()) }
     var folderTags by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -143,10 +181,13 @@ fun XmpMetadataEditorDialog(
             }
         }
     }
-    val hasFaceChanges = remember(regions, initialRegions, dismissedSuggestionIds, hasPendingFaceInput) {
+    val regionsModified = remember(regions, initialRegions, hasPendingFaceInput) {
         val normalizedCurrent = regions.map { it.copy(unsaved = false) }
         val normalizedInitial = initialRegions.map { it.copy(unsaved = false) }
-        normalizedCurrent != normalizedInitial || dismissedSuggestionIds.isNotEmpty() || hasPendingFaceInput
+        normalizedCurrent != normalizedInitial || hasPendingFaceInput
+    }
+    val hasFaceChanges = remember(regionsModified, dismissedSuggestionIds) {
+        regionsModified || dismissedSuggestionIds.isNotEmpty()
     }
     val hasChanges = remember(currentTags, initialTags, rating, initialRating, hasFaceChanges, tagInput) {
         currentTags != initialTags || rating != initialRating || hasFaceChanges || tagInput.isNotBlank()
@@ -159,6 +200,26 @@ fun XmpMetadataEditorDialog(
     LaunchedEffect(relativePath, loadAttempt) {
         isLoading = true
         loadError = null
+        saveError = null
+        pendingExitAction = null
+        swipeDragOffsetPx = 0f
+        selectedFace = null
+        facePersonInput = ""
+        tagInput = ""
+        isAddFaceMode = false
+        zoomScale = 1f
+        panOffset = Offset.Zero
+        folderTags = emptyList()
+        initialTags = emptyList()
+        currentTags = emptyList()
+        newlyAddedTags = emptySet()
+        initialRating = 0
+        rating = 0
+        initialRegions = emptyList()
+        regions = emptyList()
+        suggestions = emptyList()
+        dismissedSuggestionIds = emptySet()
+        faceProblem = null
         coroutineScope {
             val photoDeferred = async { viewModel.loadXmpPhotoMetadata(relativePath) }
             launch {
@@ -190,13 +251,39 @@ fun XmpMetadataEditorDialog(
         }
     }
 
-    fun requestClose() {
-        if (isSaving) return
-        if (hasChanges) {
-            showUnsavedGuard = true
-        } else {
-            onDismiss()
+    fun executeExitAction(action: PendingEditorExitAction) {
+        pendingExitAction = null
+        when (action) {
+            PendingEditorExitAction.Close -> onDismiss()
+            is PendingEditorExitAction.NavigateTo -> {
+                val target = action.targetIndex
+                if (target in resolvedList.indices && target != resolvedIndex) {
+                    if (onNavigateToIndex != null) {
+                        onNavigateToIndex(target)
+                    } else {
+                        localIndex = target
+                    }
+                }
+            }
         }
+    }
+
+    fun requestExitAction(action: PendingEditorExitAction) {
+        if (isSaving) return
+        if (!isLoading && loadError == null && hasChanges) {
+            pendingExitAction = action
+        } else {
+            executeExitAction(action)
+        }
+    }
+
+    fun requestClose() {
+        requestExitAction(PendingEditorExitAction.Close)
+    }
+
+    fun requestNavigateTo(targetIndex: Int) {
+        if (targetIndex !in resolvedList.indices || targetIndex == resolvedIndex) return
+        requestExitAction(PendingEditorExitAction.NavigateTo(targetIndex))
     }
 
     fun addTag(rawTag: String) {
@@ -233,7 +320,7 @@ fun XmpMetadataEditorDialog(
         }
 
         var effectiveRegions = regions
-        var effectiveFaceChanges = hasFaceChanges
+        var effectiveRegionsModified = regionsModified
         val pendingFaceName = facePersonInput.trim()
         if (pendingFaceName.isNotEmpty() && selectedFace != null) {
             when (val target = selectedFace) {
@@ -244,7 +331,7 @@ fun XmpMetadataEditorDialog(
                             set(target.index, cur.copy(name = pendingFaceName, unsaved = true))
                         }
                         regions = effectiveRegions
-                        effectiveFaceChanges = true
+                        effectiveRegionsModified = true
                     }
                 }
                 is SelectedFaceTarget.Suggestion -> {
@@ -264,7 +351,7 @@ fun XmpMetadataEditorDialog(
                             it.id == sug.id || XmpEditorHelper.isSameFaceBox(it.x, it.y, it.w, it.h, sug.x, sug.y, sug.w, sug.h)
                         }
                         selectedFace = SelectedFaceTarget.Region(effectiveRegions.lastIndex)
-                        effectiveFaceChanges = true
+                        effectiveRegionsModified = true
                     }
                 }
                 is SelectedFaceTarget.Draft -> {
@@ -282,13 +369,13 @@ fun XmpMetadataEditorDialog(
                         XmpEditorHelper.isSameFaceBox(it.x, it.y, it.w, it.h, target.x, target.y, target.w, target.h)
                     }
                     selectedFace = SelectedFaceTarget.Region(effectiveRegions.lastIndex)
-                    effectiveFaceChanges = true
+                    effectiveRegionsModified = true
                 }
                 null -> Unit
             }
         }
 
-        showUnsavedGuard = false
+        pendingExitAction = null
         isSaving = true
         saveError = null
         scope.launch {
@@ -297,7 +384,7 @@ fun XmpMetadataEditorDialog(
                 tags = effectiveTags,
                 newlyAdded = effectiveNewlyAdded.toList(),
                 rating = rating,
-                faces = if (effectiveFaceChanges) effectiveRegions.map { it.copy(unsaved = false) } else null,
+                faces = if (effectiveRegionsModified) effectiveRegions.map { it.copy(unsaved = false) } else null,
                 dismissFaceIds = dismissedSuggestionIds.toList().takeIf { it.isNotEmpty() }
             )
             isSaving = false
@@ -379,13 +466,24 @@ fun XmpMetadataEditorDialog(
                 Column {
                     TopAppBar(
                         title = {
-                            Text(
-                                text = stringResource(R.string.edit_metadata),
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Column {
+                                Text(
+                                    text = stringResource(R.string.edit_metadata),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (canNavigate) {
+                                    Text(
+                                        text = "${resolvedIndex + 1} / ${resolvedList.size}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        modifier = Modifier.testTag("xmp_editor_page_indicator")
+                                    )
+                                }
+                            }
                         },
                         navigationIcon = {
                             IconButton(
@@ -396,6 +494,30 @@ fun XmpMetadataEditorDialog(
                                     imageVector = Icons.Default.Close,
                                     contentDescription = stringResource(R.string.cancel)
                                 )
+                            }
+                        },
+                        actions = {
+                            if (canNavigate) {
+                                IconButton(
+                                    onClick = { requestNavigateTo(resolvedIndex - 1) },
+                                    enabled = hasPrevious && !isSaving,
+                                    modifier = Modifier.testTag("xmp_editor_prev_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.ChevronLeft,
+                                        contentDescription = stringResource(R.string.xmp_editor_prev_photo_cd)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { requestNavigateTo(resolvedIndex + 1) },
+                                    enabled = hasNext && !isSaving,
+                                    modifier = Modifier.testTag("xmp_editor_next_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.ChevronRight,
+                                        contentDescription = stringResource(R.string.xmp_editor_next_photo_cd)
+                                    )
+                                }
                             }
                         },
                         colors = TopAppBarDefaults.topAppBarColors(
@@ -467,61 +589,92 @@ fun XmpMetadataEditorDialog(
                 }
             }
         ) { innerPadding ->
+            val animatedSwipeOffset by animateFloatAsState(
+                targetValue = swipeDragOffsetPx,
+                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                label = "xmp_editor_swipe_offset"
+            )
+            val currentHasNext by rememberUpdatedState(hasNext)
+            val currentHasPrevious by rememberUpdatedState(hasPrevious)
+            val currentIsZoomed by rememberUpdatedState(zoomScale > 1.01f)
+            val currentIsAddFaceMode by rememberUpdatedState(isAddFaceMode)
+            val currentIsSaving by rememberUpdatedState(isSaving)
+            val currentOnSwipeNext by rememberUpdatedState { requestNavigateTo(resolvedIndex + 1) }
+            val currentOnSwipePrevious by rememberUpdatedState { requestNavigateTo(resolvedIndex - 1) }
+
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-
-                // Unsaved guard banner
-                if (showUnsavedGuard) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("xmp_unsaved_guard_banner")
-                    ) {
-                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                            Text(
-                                text = stringResource(R.string.xmp_unsaved_title),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onErrorContainer
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = stringResource(R.string.xmp_unsaved_message),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                OutlinedButton(
-                                    onClick = { showUnsavedGuard = false },
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text(stringResource(R.string.xmp_keep_editing), maxLines = 1)
+                // Body with conflict-free horizontal swipe left/right to navigate next/previous photo
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .testTag("xmp_editor_swipe_container")
+                        .pointerInput(canNavigate) {
+                            if (!canNavigate) return@pointerInput
+                            val touchSlop = viewConfiguration.touchSlop
+                            val swipeThresholdPx = 72.dp.toPx()
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                if (currentIsZoomed || currentIsAddFaceMode || currentIsSaving) {
+                                    return@awaitEachGesture
                                 }
-                                Button(
-                                    onClick = { onDismiss() },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = MaterialTheme.colorScheme.error,
-                                        contentColor = MaterialTheme.colorScheme.onError
-                                    ),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text(stringResource(R.string.xmp_discard_close), maxLines = 1)
+                                val pointerId = down.id
+                                var totalDx = 0f
+                                var totalDy = 0f
+                                var lockedHorizontal = false
+
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                    if (!change.pressed) {
+                                        if (lockedHorizontal) {
+                                            if (totalDx <= -swipeThresholdPx && currentHasNext) {
+                                                currentOnSwipeNext()
+                                            } else if (totalDx >= swipeThresholdPx && currentHasPrevious) {
+                                                currentOnSwipePrevious()
+                                            }
+                                        }
+                                        swipeDragOffsetPx = 0f
+                                        break
+                                    }
+                                    if (change.isConsumed || event.changes.count { it.pressed } > 1) {
+                                        swipeDragOffsetPx = 0f
+                                        break
+                                    }
+                                    val delta = change.positionChange()
+                                    totalDx += delta.x
+                                    totalDy += delta.y
+
+                                    if (!lockedHorizontal) {
+                                        val absX = abs(totalDx)
+                                        val absY = abs(totalDy)
+                                        if (absY > touchSlop && absY >= absX) {
+                                            break
+                                        }
+                                        if (absX > touchSlop && absX > absY * 1.35f) {
+                                            lockedHorizontal = true
+                                            change.consume()
+                                            val canGoDir = (totalDx < 0f && currentHasNext) || (totalDx > 0f && currentHasPrevious)
+                                            val damping = if (canGoDir) 0.35f else 0.12f
+                                            swipeDragOffsetPx = (totalDx * damping).coerceIn(-120f, 120f)
+                                        }
+                                    } else {
+                                        change.consume()
+                                        val canGoDir = (totalDx < 0f && currentHasNext) || (totalDx > 0f && currentHasPrevious)
+                                        val damping = if (canGoDir) 0.35f else 0.12f
+                                        swipeDragOffsetPx = (totalDx * damping).coerceIn(-120f, 120f)
+                                    }
                                 }
                             }
                         }
-                    }
-                }
-
-                // Body
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        .graphicsLayer {
+                            translationX = animatedSwipeOffset
+                        }
+                ) {
                     when {
                         isLoading -> {
                             Column(
@@ -576,7 +729,7 @@ fun XmpMetadataEditorDialog(
                                 val isWide = maxWidth >= 680.dp && !isVideo
                                 val isZoomedIn = zoomScale > 1.05f
                                 val thumbUrl = remember(relativePath) {
-                                    viewModel.getXmpPreviewUrl(relativePath).ifBlank { viewModel.getThumbnailUrl(media) }
+                                    viewModel.getXmpPreviewUrl(relativePath).ifBlank { viewModel.getThumbnailUrl(activeMedia) }
                                 }
                                 val previewUrl = remember(relativePath, isZoomedIn, thumbUrl) {
                                     if (isZoomedIn) {
@@ -600,7 +753,7 @@ fun XmpMetadataEditorDialog(
                                         reloadVersion = reloadVersion,
                                         isCompactLayout = !isWide,
                                         cookies = cookies,
-                                        mediaName = media.name,
+                                        mediaName = activeMedia.name,
                                         isVideo = isVideo,
                                         zoomScale = zoomScale,
                                         panOffset = panOffset,
@@ -842,7 +995,7 @@ fun XmpMetadataEditorDialog(
                                             previewPane(Modifier.fillMaxWidth())
                                         } else {
                                             Text(
-                                                text = media.name,
+                                                text = activeMedia.name,
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 1,
@@ -857,6 +1010,46 @@ fun XmpMetadataEditorDialog(
                     }
                 }
             }
+        }
+
+        val activeExitAction = pendingExitAction
+        if (activeExitAction != null) {
+            AlertDialog(
+                onDismissRequest = { pendingExitAction = null },
+                modifier = Modifier.testTag("xmp_unsaved_dialog"),
+                title = {
+                    Text(
+                        text = stringResource(R.string.xmp_unsaved_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                },
+                text = {
+                    Text(
+                        text = stringResource(R.string.xmp_unsaved_message),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { pendingExitAction = null },
+                        modifier = Modifier.testTag("xmp_unsaved_cancel_button")
+                    ) {
+                        Text(stringResource(R.string.cancel))
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = { executeExitAction(activeExitAction) },
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error
+                        ),
+                        modifier = Modifier.testTag("xmp_unsaved_discard_button")
+                    ) {
+                        Text(stringResource(R.string.xmp_discard_button))
+                    }
+                }
+            )
         }
     }
 }
@@ -1047,9 +1240,11 @@ private fun XmpPhotoPreviewPane(
                                     var activeAdjustMode: String? = null
                                     var originBox: XmpNormalizedFaceBox? = null
                                     val shouldDrawNew = currentIsAddFaceMode
-                                    if (!shouldDrawNew && currentShowFaceBoxes && currentAdjustableBox != null && currentFitMetrics != null) {
-                                        val fm = currentFitMetrics!!
-                                        val box = currentAdjustableBox!!
+                                    val initialFm = currentFitMetrics
+                                    val initialBox = currentAdjustableBox
+                                    if (!shouldDrawNew && currentShowFaceBoxes && initialBox != null && initialFm != null) {
+                                        val fm = initialFm
+                                        val box = initialBox
                                         val dw = fm[0]
                                         val dh = fm[1]
                                         val ox = fm[2]
@@ -1102,19 +1297,21 @@ private fun XmpPhotoPreviewPane(
                                     if (shouldDrawNew) {
                                         dragStartPx = start
                                         dragCurrentPx = dragStart.position
-                                    } else if (activeAdjustMode != null && originBox != null && currentFitMetrics != null) {
-                                        val fm = currentFitMetrics!!
-                                        val z = currentZoomScale.coerceAtLeast(1f)
-                                        val adjusted = XmpEditorHelper.adjustFaceBox(
-                                            x = originBox.x,
-                                            y = originBox.y,
-                                            w = originBox.w,
-                                            h = originBox.h,
-                                            mode = activeAdjustMode,
-                                            dxNorm = totalDeltaPx.x / (fm[0] * z),
-                                            dyNorm = totalDeltaPx.y / (fm[1] * z)
-                                        )
-                                        currentOnAdjustSelectedFaceBox(adjusted)
+                                    } else if (activeAdjustMode != null && originBox != null) {
+                                        val fm = currentFitMetrics
+                                        if (fm != null && fm[0] > 0f && fm[1] > 0f) {
+                                            val z = currentZoomScale.coerceAtLeast(1f)
+                                            val adjusted = XmpEditorHelper.adjustFaceBox(
+                                                x = originBox.x,
+                                                y = originBox.y,
+                                                w = originBox.w,
+                                                h = originBox.h,
+                                                mode = activeAdjustMode,
+                                                dxNorm = totalDeltaPx.x / (fm[0] * z),
+                                                dyNorm = totalDeltaPx.y / (fm[1] * z)
+                                            )
+                                            currentOnAdjustSelectedFaceBox(adjusted)
+                                        }
                                     } else if (shouldPanZoom) {
                                         val fm = currentFitMetrics
                                         val z = currentZoomScale.coerceAtLeast(1f)
@@ -1137,20 +1334,22 @@ private fun XmpPhotoPreviewPane(
                                             change.consume()
                                             if (shouldDrawNew) {
                                                 dragCurrentPx = change.position
-                                            } else if (activeAdjustMode != null && originBox != null && currentFitMetrics != null) {
-                                                totalDeltaPx += dragAmount
-                                                val fm = currentFitMetrics!!
-                                                val z = currentZoomScale.coerceAtLeast(1f)
-                                                val adjusted = XmpEditorHelper.adjustFaceBox(
-                                                    x = originBox.x,
-                                                    y = originBox.y,
-                                                    w = originBox.w,
-                                                    h = originBox.h,
-                                                    mode = activeAdjustMode,
-                                                    dxNorm = totalDeltaPx.x / (fm[0] * z),
-                                                    dyNorm = totalDeltaPx.y / (fm[1] * z)
-                                                )
-                                                currentOnAdjustSelectedFaceBox(adjusted)
+                                            } else if (activeAdjustMode != null && originBox != null) {
+                                                val fm = currentFitMetrics
+                                                if (fm != null && fm[0] > 0f && fm[1] > 0f) {
+                                                    totalDeltaPx += dragAmount
+                                                    val z = currentZoomScale.coerceAtLeast(1f)
+                                                    val adjusted = XmpEditorHelper.adjustFaceBox(
+                                                        x = originBox.x,
+                                                        y = originBox.y,
+                                                        w = originBox.w,
+                                                        h = originBox.h,
+                                                        mode = activeAdjustMode,
+                                                        dxNorm = totalDeltaPx.x / (fm[0] * z),
+                                                        dyNorm = totalDeltaPx.y / (fm[1] * z)
+                                                    )
+                                                    currentOnAdjustSelectedFaceBox(adjusted)
+                                                }
                                             } else if (shouldPanZoom) {
                                                 val fm = currentFitMetrics
                                                 val z = currentZoomScale.coerceAtLeast(1f)
@@ -1169,8 +1368,9 @@ private fun XmpPhotoPreviewPane(
                                         }
                                     }
 
-                                    if (completed && shouldDrawNew && currentFitMetrics != null) {
-                                        val fm = currentFitMetrics!!
+                                    val completedFm = currentFitMetrics
+                                    if (completed && shouldDrawNew && completedFm != null && completedFm[0] > 0f && completedFm[1] > 0f) {
+                                        val fm = completedFm
                                         val s = dragStartPx
                                         val e = dragCurrentPx
                                         if (s != null && e != null) {
@@ -1217,21 +1417,65 @@ private fun XmpPhotoPreviewPane(
                                     val ny = (unscaledY - oy) / dh
                                     if (nx !in 0f..1f || ny !in 0f..1f) return@detectTapGestures
 
-                                    val hitRegionIdx = currentRegions.indexOfFirst { r ->
-                                        nx in (r.x - r.w / 2f)..(r.x + r.w / 2f) &&
+                                    // Prefer smallest containing face box so nested/overlapping faces are selectable,
+                                    // with a 14.dp touch-padding fallback for small faces in group photos.
+                                    var bestTarget: SelectedFaceTarget? = null
+                                    var bestArea = Float.MAX_VALUE
+                                    currentRegions.forEachIndexed { idx, r ->
+                                        if (nx in (r.x - r.w / 2f)..(r.x + r.w / 2f) &&
                                             ny in (r.y - r.h / 2f)..(r.y + r.h / 2f)
+                                        ) {
+                                            val area = r.w * r.h
+                                            if (area < bestArea) {
+                                                bestArea = area
+                                                bestTarget = SelectedFaceTarget.Region(idx)
+                                            }
+                                        }
                                     }
-                                    if (hitRegionIdx >= 0) {
-                                        currentOnSelectFace(SelectedFaceTarget.Region(hitRegionIdx))
-                                        return@detectTapGestures
-                                    }
-                                    val hitSug = currentSuggestions.firstOrNull { s ->
-                                        nx in (s.x - s.w / 2f)..(s.x + s.w / 2f) &&
+                                    currentSuggestions.forEach { s ->
+                                        if (nx in (s.x - s.w / 2f)..(s.x + s.w / 2f) &&
                                             ny in (s.y - s.h / 2f)..(s.y + s.h / 2f)
+                                        ) {
+                                            val area = s.w * s.h
+                                            if (area < bestArea) {
+                                                bestArea = area
+                                                bestTarget = SelectedFaceTarget.Suggestion(s.id)
+                                            }
+                                        }
                                     }
-                                    if (hitSug != null) {
-                                        currentOnSelectFace(SelectedFaceTarget.Suggestion(hitSug.id))
+                                    if (bestTarget == null && dw > 0f && dh > 0f) {
+                                        val padPx = 14.dp.toPx() / z
+                                        val padX = padPx / dw
+                                        val padY = padPx / dh
+                                        var bestDistSq = Float.MAX_VALUE
+                                        currentRegions.forEachIndexed { idx, r ->
+                                            if (nx in (r.x - r.w / 2f - padX)..(r.x + r.w / 2f + padX) &&
+                                                ny in (r.y - r.h / 2f - padY)..(r.y + r.h / 2f + padY)
+                                            ) {
+                                                val dx = nx - r.x
+                                                val dy = ny - r.y
+                                                val dSq = dx * dx + dy * dy
+                                                if (dSq < bestDistSq) {
+                                                    bestDistSq = dSq
+                                                    bestTarget = SelectedFaceTarget.Region(idx)
+                                                }
+                                            }
+                                        }
+                                        currentSuggestions.forEach { s ->
+                                            if (nx in (s.x - s.w / 2f - padX)..(s.x + s.w / 2f + padX) &&
+                                                ny in (s.y - s.h / 2f - padY)..(s.y + s.h / 2f + padY)
+                                            ) {
+                                                val dx = nx - s.x
+                                                val dy = ny - s.y
+                                                val dSq = dx * dx + dy * dy
+                                                if (dSq < bestDistSq) {
+                                                    bestDistSq = dSq
+                                                    bestTarget = SelectedFaceTarget.Suggestion(s.id)
+                                                }
+                                            }
+                                        }
                                     }
+                                    bestTarget?.let { currentOnSelectFace(it) }
                                 }
                             }
                     ) {
@@ -1382,10 +1626,12 @@ private fun XmpPhotoPreviewPane(
                         }
 
                         // Live drag rectangle while drawing new face
-                        if (isAddFaceMode && dragStartPx != null && dragCurrentPx != null) {
+                        val drawStart = dragStartPx
+                        val drawCurrent = dragCurrentPx
+                        if (isAddFaceMode && drawStart != null && drawCurrent != null) {
                             Canvas(modifier = Modifier.fillMaxSize()) {
-                                val s = dragStartPx!!
-                                val e = dragCurrentPx!!
+                                val s = dragStartPx ?: drawStart
+                                val e = dragCurrentPx ?: drawCurrent
                                 val left = min(s.x, e.x)
                                 val top = min(s.y, e.y)
                                 val w = abs(e.x - s.x)
@@ -1686,7 +1932,13 @@ private fun XmpPhotoPreviewPane(
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     quickNames.forEach { name ->
-                                        FilledTonalButton(onClick = { onApplyFaceName(name) }) {
+                                        Button(
+                                            onClick = { onApplyFaceName(name) },
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = ActionAcceptGreen,
+                                                contentColor = ActionOnAcceptGreen
+                                            )
+                                        ) {
                                             Text(stringResource(R.string.xmp_face_confirm_name, name), maxLines = 1)
                                         }
                                     }
@@ -1712,6 +1964,9 @@ private fun XmpPhotoPreviewPane(
                             onSubmitRaw = { onApplyFaceName(facePersonInput) }
                         )
 
+                        val rejectColor = actionRejectColor()
+                        val rejectBorder = actionRejectBorderColor()
+                        val rejectContainer = actionRejectContainerColor()
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1719,6 +1974,10 @@ private fun XmpPhotoPreviewPane(
                             Button(
                                 onClick = { onApplyFaceName(facePersonInput) },
                                 enabled = facePersonInput.isNotBlank(),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ActionAcceptGreen,
+                                    contentColor = ActionOnAcceptGreen
+                                ),
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Text(stringResource(R.string.xmp_face_apply), maxLines = 1)
@@ -1727,8 +1986,10 @@ private fun XmpPhotoPreviewPane(
                                 OutlinedButton(
                                     onClick = onRemoveOrDismissSelectedFace,
                                     colors = ButtonDefaults.outlinedButtonColors(
-                                        contentColor = MaterialTheme.colorScheme.error
+                                        containerColor = rejectContainer,
+                                        contentColor = rejectColor
                                     ),
+                                    border = BorderStroke(1.dp, rejectBorder),
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Text(

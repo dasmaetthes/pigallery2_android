@@ -135,6 +135,9 @@ data class ApiMedia(
             !metadata?.liveVideoPath.isNullOrBlank() ||
             name.endsWith(".live", ignoreCase = true)
         )
+
+    val hasTags: Boolean
+        get() = metadata?.keywords?.any { it.isNotBlank() } == true
 }
 
 // Album DTO Classes
@@ -876,7 +879,8 @@ class PiGalleryApi(private val context: android.content.Context) {
         serverUrl: String,
         cookies: String,
         apiPrefix: String,
-        throwOnUnauthorized: Boolean = false
+        throwOnUnauthorized: Boolean = false,
+        includeXmpCapabilities: Boolean = true
     ): LoginResult? {
         val sanitizedUrl = serverUrl.trimEnd('/')
         if (sanitizedUrl.isEmpty()) return null
@@ -945,10 +949,12 @@ class PiGalleryApi(private val context: android.content.Context) {
         if (!configLoaded && !prefs.sharingConfigLoaded && prefs.userRole >= UserRoles.USER) {
             probeSharingSupport(sanitizedUrl, cookies, apiPrefix)
         }
-        try {
-            xmpEditorApi.detectCapabilities(sanitizedUrl, cookies, apiPrefix)
-        } catch (_: Exception) {
-            // Keep previously detected XMP editor availability on transient failure
+        if (includeXmpCapabilities) {
+            try {
+                xmpEditorApi.detectCapabilities(sanitizedUrl, cookies, apiPrefix)
+            } catch (_: Exception) {
+                // Keep previously detected XMP editor availability on transient failure
+            }
         }
         return loginResult
     }

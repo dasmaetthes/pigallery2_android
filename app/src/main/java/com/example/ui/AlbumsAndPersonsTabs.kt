@@ -623,22 +623,16 @@ fun PersonItem(
         topEndOverlay = if (!tvCapabilities.allowFavoriteMarking) {
             if (isFav) {
                 {
-                    Box(
+                    Icon(
+                        imageVector = Icons.Filled.Star,
+                        contentDescription = stringResource(R.string.favorite),
+                        tint = Color(0xFFFFD54F),
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(8.dp)
-                            .size(30.dp)
-                            .background(Color.Black.copy(alpha = 0.45f), CircleShape)
-                            .testTag("person_favorite_indicator_${person.name}"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Star,
-                            contentDescription = stringResource(R.string.favorite),
-                            tint = Color(0xFFFFD54F),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                            .padding(10.dp)
+                            .size(22.dp)
+                            .testTag("person_favorite_indicator_${person.name}")
+                    )
                 }
             } else {
                 null
@@ -652,19 +646,12 @@ fun PersonItem(
                         .size(48.dp)
                         .testTag("person_favorite_button_${person.name}")
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .background(Color.Black.copy(alpha = 0.45f), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (isFav) Icons.Filled.Star else Icons.Outlined.StarOutline,
-                            contentDescription = stringResource(R.string.toggle_favorite),
-                            tint = if (isFav) Color(0xFFFFD54F) else Color.White.copy(alpha = 0.9f),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = if (isFav) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                        contentDescription = stringResource(R.string.toggle_favorite),
+                        tint = if (isFav) Color(0xFFFFD54F) else Color.White.copy(alpha = 0.9f),
+                        modifier = Modifier.size(22.dp)
+                    )
                 }
             }
         }

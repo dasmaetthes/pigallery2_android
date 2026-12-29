@@ -64,6 +64,7 @@ import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -182,7 +183,7 @@ fun GalleryScreen(
     val showFaceReviewTab = effectiveIsXmpEditorEnabled && faceReviewPendingCount > 0
     LaunchedEffect(effectiveIsXmpEditorEnabled, isXmpFaceRecognitionEnabled) {
         if (effectiveIsXmpEditorEnabled && isXmpFaceRecognitionEnabled) {
-            viewModel.refreshFaceReviewPendingCount(force = false)
+            viewModel.scheduleFaceReviewPendingCountRefresh(waitForPrimaryContent = true)
         }
     }
     LaunchedEffect(showFaceReviewTab, activeTab) {
@@ -473,7 +474,7 @@ fun GalleryScreen(
                                     contentDescription = stringResource(R.string.gallery)
                                 )
                             },
-                            label = { Text(stringResource(R.string.gallery)) },
+                            label = { Text(stringResource(R.string.gallery), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             modifier = Modifier
                                 .focusProperties { up = FocusRequester.Cancel }
                                 .testTag("nav_tab_gallery")
@@ -487,7 +488,7 @@ fun GalleryScreen(
                                     contentDescription = stringResource(R.string.albums)
                                 )
                             },
-                            label = { Text(stringResource(R.string.albums)) },
+                            label = { Text(stringResource(R.string.albums), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             modifier = Modifier.testTag("nav_tab_albums")
                         )
                         NavigationRailItem(
@@ -499,7 +500,7 @@ fun GalleryScreen(
                                     contentDescription = stringResource(R.string.persons)
                                 )
                             },
-                            label = { Text(stringResource(R.string.persons)) },
+                            label = { Text(stringResource(R.string.persons), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             modifier = Modifier.testTag("nav_tab_persons")
                         )
                         if (showFaceReviewTab) {
@@ -531,7 +532,7 @@ fun GalleryScreen(
                                     contentDescription = stringResource(R.string.rediscover)
                                 )
                             },
-                            label = { Text(stringResource(R.string.rediscover)) },
+                            label = { Text(stringResource(R.string.rediscover), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             modifier = Modifier
                                 .focusProperties { down = FocusRequester.Cancel }
                                 .testTag("nav_tab_rediscover")
@@ -650,7 +651,7 @@ fun GalleryScreen(
                                         contentDescription = stringResource(R.string.gallery)
                                     )
                                 },
-                                label = { Text(stringResource(R.string.gallery)) },
+                                label = { Text(stringResource(R.string.gallery), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 modifier = Modifier.testTag("nav_tab_gallery")
                             )
                             NavigationBarItem(
@@ -662,7 +663,7 @@ fun GalleryScreen(
                                         contentDescription = stringResource(R.string.albums)
                                     )
                                 },
-                                label = { Text(stringResource(R.string.albums)) },
+                                label = { Text(stringResource(R.string.albums), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 modifier = Modifier.testTag("nav_tab_albums")
                             )
                             NavigationBarItem(
@@ -731,62 +732,66 @@ fun GalleryScreen(
                             )
                         }
 
+                        val tabStateHolder = rememberSaveableStateHolder()
                         Crossfade(
                             targetState = activeTab,
                             animationSpec = tween(durationMillis = 180),
                             label = "tab_content_crossfade"
                         ) { tab ->
-                            when (tab) {
-                                ActiveTab.GALLERY -> {
-                                    GalleryTabContent(
-                                        viewModel = viewModel,
-                                        searchFieldFocusRequester = searchFieldFocusRequester,
-                                        searchExecuteButtonFocusRequester = searchExecuteButtonFocusRequester,
-                                        searchQuickActionFocusRequester = searchQuickActionFocusRequester,
-                                        searchSuggestionsFocusRequester = searchSuggestionsFocusRequester,
-                                        galleryGridFirstItemFocusRequester = galleryGridFirstItemFocusRequester,
-                                        pendingTvFocusOnSearchResults = pendingTvFocusOnSearchResults,
-                                        onConsumeTvSearchResultsFocus = { pendingTvFocusOnSearchResults = false },
-                                        onSearchExecuted = {
-                                            if (isTv) {
-                                                pendingTvFocusOnSearchResults = true
+                            tabStateHolder.SaveableStateProvider(tab) {
+                                when (tab) {
+                                    ActiveTab.GALLERY -> {
+                                        GalleryTabContent(
+                                            viewModel = viewModel,
+                                            searchFieldFocusRequester = searchFieldFocusRequester,
+                                            searchExecuteButtonFocusRequester = searchExecuteButtonFocusRequester,
+                                            searchQuickActionFocusRequester = searchQuickActionFocusRequester,
+                                            searchSuggestionsFocusRequester = searchSuggestionsFocusRequester,
+                                            galleryGridFirstItemFocusRequester = galleryGridFirstItemFocusRequester,
+                                            pendingTvFocusOnSearchResults = pendingTvFocusOnSearchResults,
+                                            onConsumeTvSearchResultsFocus = { pendingTvFocusOnSearchResults = false },
+                                            onSearchExecuted = {
+                                                if (isTv) {
+                                                    pendingTvFocusOnSearchResults = true
+                                                }
+                                            },
+                                            onSaveSearchAsAlbum = {
+                                                queryToSaveAsAlbum = searchQuery
+                                                viewModel.resetSaveAlbumState()
+                                                showSaveAlbumDialog = true
+                                            },
+                                            onOpenQueryBuilder = {
+                                                showQueryBuilder = true
                                             }
+                                        )
+                                    }
+                                    ActiveTab.ALBUMS -> AlbumsTabContent(
+                                        viewModel = viewModel,
+                                        firstItemFocusRequester = albumsGridFirstItemFocusRequester
+                                    )
+                                    ActiveTab.PERSONS -> PersonsTabContent(
+                                        viewModel = viewModel,
+                                        firstItemFocusRequester = personsGridFirstItemFocusRequester
+                                    )
+                                    ActiveTab.FACE_REVIEW -> FaceReviewTabContent(
+                                        viewModel = viewModel,
+                                        onChangesMade = {
+                                            // GalleryViewModel.submitFaceReviewDecisions already triggers
+                                            // refreshAfterXmpChanges(includePersons = true) when faces are confirmed.
                                         },
-                                        onSaveSearchAsAlbum = {
-                                            queryToSaveAsAlbum = searchQuery
-                                            viewModel.resetSaveAlbumState()
-                                            showSaveAlbumDialog = true
-                                        },
-                                        onOpenQueryBuilder = {
-                                            showQueryBuilder = true
-                                        }
+                                        onOpenSettings = { viewModel.setActiveTab(ActiveTab.SETTINGS) },
+                                        onOpenAbout = { showAboutDialog = true }
+                                    )
+                                    ActiveTab.REDISCOVER -> RediscoverTabContent(
+                                        viewModel = viewModel,
+                                        firstItemFocusRequester = rediscoverFirstItemFocusRequester
+                                    )
+                                    ActiveTab.SETTINGS -> SettingsTabContent(
+                                        viewModel = viewModel,
+                                        onOpenAbout = { showAboutDialog = true },
+                                        firstItemFocusRequester = settingsFirstItemFocusRequester
                                     )
                                 }
-                                ActiveTab.ALBUMS -> AlbumsTabContent(
-                                    viewModel = viewModel,
-                                    firstItemFocusRequester = albumsGridFirstItemFocusRequester
-                                )
-                                ActiveTab.PERSONS -> PersonsTabContent(
-                                    viewModel = viewModel,
-                                    firstItemFocusRequester = personsGridFirstItemFocusRequester
-                                )
-                                ActiveTab.FACE_REVIEW -> FaceReviewTabContent(
-                                    viewModel = viewModel,
-                                    onChangesMade = {
-                                        viewModel.refreshAfterXmpChanges(includePersons = true)
-                                    },
-                                    onOpenSettings = { viewModel.setActiveTab(ActiveTab.SETTINGS) },
-                                    onOpenAbout = { showAboutDialog = true }
-                                )
-                                ActiveTab.REDISCOVER -> RediscoverTabContent(
-                                    viewModel = viewModel,
-                                    firstItemFocusRequester = rediscoverFirstItemFocusRequester
-                                )
-                                ActiveTab.SETTINGS -> SettingsTabContent(
-                                    viewModel = viewModel,
-                                    onOpenAbout = { showAboutDialog = true },
-                                    firstItemFocusRequester = settingsFirstItemFocusRequester
-                                )
                             }
                         }
                     }

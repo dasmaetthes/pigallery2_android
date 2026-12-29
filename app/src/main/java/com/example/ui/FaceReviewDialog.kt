@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -48,17 +49,46 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.data.*
+import com.example.ui.theme.ActionAcceptGreen
+import com.example.ui.theme.ActionOnAcceptGreen
+import com.example.ui.theme.actionRejectBorderColor
+import com.example.ui.theme.actionRejectColor
+import com.example.ui.theme.actionRejectContainerColor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-private sealed class FaceReviewRoute {
+sealed class FaceReviewRoute {
     data object Overview : FaceReviewRoute()
     data class Person(val name: String) : FaceReviewRoute()
-    data class Cluster(val clusterId: Int) : FaceReviewRoute()
+    data class Cluster(val clusterId: String) : FaceReviewRoute()
     data object Singles : FaceReviewRoute()
     data object AllUnknown : FaceReviewRoute()
+
+    val scrollKeySuffix: String
+        get() = when (this) {
+            Overview -> "overview"
+            is Person -> "person_$name"
+            is Cluster -> "cluster_$clusterId"
+            Singles -> "singles"
+            AllUnknown -> "all_unknown"
+        }
 }
+
+data class FaceReviewTabState(
+    val isLoading: Boolean = true,
+    val isRefreshing: Boolean = false,
+    val errorMessage: String? = null,
+    val overview: XmpFaceReviewOverview? = null,
+    val route: FaceReviewRoute = FaceReviewRoute.Overview,
+    val selectedIds: Set<String> = emptySet(),
+    val fullPhotoItemIds: Set<String> = emptySet(),
+    val assignPersonInput: String = "",
+    val showOtherPersonBar: Boolean = false,
+    val unknownLimit: Int = 500,
+    val isPersonSearchActive: Boolean = false,
+    val personSearchQuery: String = ""
+)
 
 /**
  * Face Check / Face Review tab screen matching PiGallery2XMPEditor (`face-review-page.js`).
@@ -115,22 +145,37 @@ private fun FaceReviewContent(
     fun showToast(message: String, duration: Int = Toast.LENGTH_SHORT) {
         mainHandler.post { Toast.makeText(context, message, duration).show() }
     }
-    var isLoading by remember { mutableStateOf(true) }
+    val vmTabState by viewModel.faceReviewTabState.collectAsState()
+    var localTabState by remember { mutableStateOf(FaceReviewTabState()) }
+    val tabState = if (isEmbeddedTab) vmTabState else localTabState
+    fun updateTabState(transform: (FaceReviewTabState) -> FaceReviewTabState) {
+        if (isEmbeddedTab) {
+            viewModel.updateFaceReviewTabState(transform)
+        } else {
+            localTabState = transform(localTabState)
+        }
+    }
+    fun currentTabState(): FaceReviewTabState =
+        if (isEmbeddedTab) viewModel.faceReviewTabState.value else localTabState
+
+    val isLoading = tabState.isLoading
+    val isRefreshing = tabState.isRefreshing
+    val errorMessage = tabState.errorMessage
+    val overview = tabState.overview
+    val route = tabState.route
+    val selectedIds = tabState.selectedIds
+    val fullPhotoItemIds = tabState.fullPhotoItemIds
+    val assignPersonInput = tabState.assignPersonInput
+    val showOtherPersonBar = tabState.showOtherPersonBar
+    val unknownLimit = tabState.unknownLimit
+    val isPersonSearchActive = tabState.isPersonSearchActive
+    val personSearchQuery = tabState.personSearchQuery
+
     var isBusy by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    var overview by remember { mutableStateOf<XmpFaceReviewOverview?>(null) }
-    var route by remember { mutableStateOf<FaceReviewRoute>(FaceReviewRoute.Overview) }
-    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var fullPhotoItemIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var assignPersonInput by remember { mutableStateOf("") }
-    var showOtherPersonBar by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var pendingRestoreMode by remember { mutableStateOf<String?>(null) }
     var singleAssignItem by remember { mutableStateOf<XmpFaceReviewItem?>(null) }
     var singleAssignInput by remember { mutableStateOf("") }
-    var unknownLimit by remember { mutableStateOf(500) }
-    var isPersonSearchActive by remember { mutableStateOf(false) }
-    var personSearchQuery by remember { mutableStateOf("") }
     var madeChanges by remember { mutableStateOf(false) }
     var loadSeq by remember { mutableIntStateOf(0) }
     val searchFieldFocusRequester = remember { FocusRequester() }
@@ -138,16 +183,44 @@ private fun FaceReviewContent(
     val focusManager = LocalFocusManager.current
     val cookies = remember(overview, isLoading) { viewModel.getCookiesHeader() }
     val mediaReloadVersions by viewModel.mediaReloadVersions.collectAsState()
+    val userRole by viewModel.userRole.collectAsState()
+    val isAdmin = userRole >= UserRoles.ADMIN
 
-    fun loadOverview(limit: Int = unknownLimit) {
+    LaunchedEffect(overview) {
+        val target = singleAssignItem ?: return@LaunchedEffect
+        val data = overview ?: return@LaunchedEffect
+        val stillPresent = data.people.any { p -> p.items.any { it.id == target.id } } ||
+            data.unknownClusters.any { c -> c.items.any { it.id == target.id } } ||
+            data.unknownSingles.any { it.id == target.id }
+        if (!stillPresent) {
+            singleAssignItem = null
+            singleAssignInput = ""
+        }
+    }
+
+    fun loadOverview(
+        limit: Int = currentTabState().unknownLimit,
+        isRefresh: Boolean = false,
+        fresh: Boolean = isRefresh
+    ) {
+        if (isEmbeddedTab) {
+            viewModel.loadFaceReviewTabOverview(limit = limit, isRefresh = isRefresh, fresh = fresh)
+            return
+        }
         val requestSeq = ++loadSeq
-        isLoading = true
-        errorMessage = null
+        val showPullRefresh = isRefresh && currentTabState().overview != null
+        updateTabState {
+            it.copy(
+                unknownLimit = limit,
+                isLoading = !showPullRefresh,
+                isRefreshing = showPullRefresh,
+                errorMessage = null
+            )
+        }
         scope.launch {
-            viewModel.loadFaceReviewOverview(limit = limit)
+            viewModel.loadFaceReviewOverview(limit = limit, fresh = fresh)
                 .onSuccess { data ->
                     if (requestSeq != loadSeq) return@onSuccess
-                    overview = data
                     if (data.enabled) {
                         viewModel.updateFaceReviewPendingCount(data.totalPending)
                     }
@@ -157,28 +230,53 @@ private fun FaceReviewContent(
                         data.unknownClusters.forEach { c -> c.items.forEach { add(it.id) } }
                         data.unknownSingles.forEach { add(it.id) }
                     }
-                    selectedIds = selectedIds.intersect(validIds)
-                    fullPhotoItemIds = fullPhotoItemIds.intersect(validIds)
-                    val routeStillValid = when (val r = route) {
-                        FaceReviewRoute.Overview -> true
-                        is FaceReviewRoute.Person -> data.people.any { it.name == r.name && it.items.isNotEmpty() }
-                        is FaceReviewRoute.Cluster -> data.unknownClusters.any { it.clusterId == r.clusterId && it.items.isNotEmpty() }
-                        FaceReviewRoute.Singles -> data.unknownSingles.isNotEmpty()
-                        FaceReviewRoute.AllUnknown -> data.unknownClusters.any { it.items.isNotEmpty() } || data.unknownSingles.isNotEmpty()
+                    if (singleAssignItem != null && !validIds.contains(singleAssignItem!!.id)) {
+                        singleAssignItem = null
+                        singleAssignInput = ""
                     }
-                    if (!routeStillValid) {
-                        route = FaceReviewRoute.Overview
-                        selectedIds = emptySet()
-                        fullPhotoItemIds = emptySet()
-                        assignPersonInput = ""
-                        showOtherPersonBar = false
+                    updateTabState { cur ->
+                        val prunedSelected = cur.selectedIds.intersect(validIds)
+                        val prunedFull = cur.fullPhotoItemIds.intersect(validIds)
+                        val routeStillValid = when (val r = cur.route) {
+                            FaceReviewRoute.Overview -> true
+                            is FaceReviewRoute.Person -> data.people.any { it.name == r.name && it.items.isNotEmpty() }
+                            is FaceReviewRoute.Cluster -> data.unknownClusters.any { it.clusterId == r.clusterId && it.items.isNotEmpty() }
+                            FaceReviewRoute.Singles -> data.unknownSingles.isNotEmpty()
+                            FaceReviewRoute.AllUnknown -> data.unknownClusters.any { it.items.isNotEmpty() } || data.unknownSingles.isNotEmpty()
+                        }
+                        if (!routeStillValid) {
+                            cur.copy(
+                                overview = data,
+                                route = FaceReviewRoute.Overview,
+                                selectedIds = emptySet(),
+                                fullPhotoItemIds = emptySet(),
+                                assignPersonInput = "",
+                                showOtherPersonBar = false,
+                                isLoading = false,
+                                isRefreshing = false,
+                                errorMessage = null
+                            )
+                        } else {
+                            cur.copy(
+                                overview = data,
+                                selectedIds = prunedSelected,
+                                fullPhotoItemIds = prunedFull,
+                                isLoading = false,
+                                isRefreshing = false,
+                                errorMessage = null
+                            )
+                        }
                     }
-                    isLoading = false
                 }
                 .onFailure { err ->
                     if (requestSeq != loadSeq) return@onFailure
-                    errorMessage = err.localizedMessage ?: err.message ?: "Failed to load face review"
-                    isLoading = false
+                    updateTabState {
+                        it.copy(
+                            errorMessage = err.localizedMessage ?: err.message ?: "Failed to load face review",
+                            isLoading = false,
+                            isRefreshing = false
+                        )
+                    }
                 }
         }
     }
@@ -195,7 +293,7 @@ private fun FaceReviewContent(
                         context.getString(R.string.face_review_restored_none)
                     }
                     showToast(msg, Toast.LENGTH_SHORT)
-                    loadOverview()
+                    loadOverview(isRefresh = true)
                 }
                 .onFailure { err ->
                     isBusy = false
@@ -210,12 +308,16 @@ private fun FaceReviewContent(
             viewModel.cleanupFaceReviewDb()
                 .onSuccess { res ->
                     isBusy = false
-                    overview = overview?.copy(
-                        scannedPhotos = res.scannedPhotos,
-                        confirmedFaces = res.confirmedFaces,
-                        pendingFaces = res.pendingFaces,
-                        dismissedFaces = res.dismissedFaces
-                    )
+                    updateTabState { cur ->
+                        cur.copy(
+                            overview = cur.overview?.copy(
+                                scannedPhotos = res.scannedPhotos,
+                                confirmedFaces = res.confirmedFaces,
+                                pendingFaces = res.pendingFaces,
+                                dismissedFaces = res.dismissedFaces
+                            )
+                        )
+                    }
                     if (res.removedPaths > 0 || res.removedFaces > 0) {
                         showToast(
                             context.getString(
@@ -225,7 +327,7 @@ private fun FaceReviewContent(
                             ),
                             Toast.LENGTH_SHORT
                         )
-                        loadOverview()
+                        loadOverview(isRefresh = true)
                     } else {
                         showToast(
                             context.getString(R.string.face_review_cleanup_clean),
@@ -250,7 +352,7 @@ private fun FaceReviewContent(
                         context.getString(R.string.face_review_worker_restarted),
                         Toast.LENGTH_SHORT
                     )
-                    loadOverview()
+                    loadOverview(isRefresh = true)
                 }
                 .onFailure { err ->
                     isBusy = false
@@ -259,38 +361,53 @@ private fun FaceReviewContent(
         }
     }
 
-    LaunchedEffect(Unit) {
-        loadOverview()
+    LaunchedEffect(isEmbeddedTab) {
+        if (!isEmbeddedTab) {
+            loadOverview()
+        } else {
+            val cur = viewModel.faceReviewTabState.value
+            if (cur.overview == null && !viewModel.isFaceReviewTabLoadingInFlight()) {
+                loadOverview()
+            }
+        }
     }
 
     fun openRoute(next: FaceReviewRoute) {
-        route = next
-        if (next != FaceReviewRoute.Overview) {
-            isPersonSearchActive = false
-        }
-        assignPersonInput = ""
-        showOtherPersonBar = false
-        fullPhotoItemIds = emptySet()
-        val data = overview
-        selectedIds = when (next) {
-            is FaceReviewRoute.Person -> data?.people
-                ?.firstOrNull { it.name == next.name }
-                ?.items?.map { it.id }?.toSet().orEmpty()
-            is FaceReviewRoute.Cluster -> data?.unknownClusters
-                ?.firstOrNull { it.clusterId == next.clusterId }
-                ?.items?.map { it.id }?.toSet().orEmpty()
-            FaceReviewRoute.Singles, FaceReviewRoute.AllUnknown, FaceReviewRoute.Overview -> emptySet()
+        updateTabState { cur ->
+            val data = cur.overview
+            val nextSelected = when (next) {
+                is FaceReviewRoute.Person -> data?.people
+                    ?.firstOrNull { it.name == next.name }
+                    ?.items?.map { it.id }?.toSet().orEmpty()
+                is FaceReviewRoute.Cluster -> data?.unknownClusters
+                    ?.firstOrNull { it.clusterId == next.clusterId }
+                    ?.items?.map { it.id }?.toSet().orEmpty()
+                FaceReviewRoute.Singles, FaceReviewRoute.AllUnknown, FaceReviewRoute.Overview -> emptySet()
+            }
+            cur.copy(
+                route = next,
+                isPersonSearchActive = if (next != FaceReviewRoute.Overview) false else cur.isPersonSearchActive,
+                assignPersonInput = "",
+                showOtherPersonBar = false,
+                fullPhotoItemIds = emptySet(),
+                selectedIds = nextSelected
+            )
         }
     }
 
-    fun applyOptimisticRemoval(decidedItems: List<XmpFaceReviewItem>, confirmedPersonName: String? = null) {
-        val current = overview ?: return
-        val decidedIdSet = decidedItems.map { it.id }.toSet()
+    fun applyOptimisticRemoval(
+        decidedItems: List<XmpFaceReviewItem>,
+        confirmedPersonName: String? = null
+    ): Boolean {
+        val snapshot = currentTabState()
+        val current = snapshot.overview ?: return false
+        val decidedIdSet = decidedItems.mapTo(HashSet(decidedItems.size * 2)) { it.id }
+        val decidedByPath = decidedItems.groupBy { it.relativePath.lowercase() }
         fun shouldRemove(candidate: XmpFaceReviewItem): Boolean {
             if (decidedIdSet.contains(candidate.id)) return true
-            return decidedItems.any { d ->
-                d.relativePath.equals(candidate.relativePath, ignoreCase = true) &&
-                    XmpEditorHelper.isSameFaceBox(d.x, d.y, d.w, d.h, candidate.x, candidate.y, candidate.w, candidate.h)
+            val samePathDecided = decidedByPath[candidate.relativePath.lowercase()] ?: return false
+            return samePathDecided.any { d ->
+                XmpEditorHelper.isSameFaceBox(d.x, d.y, d.w, d.h, candidate.x, candidate.y, candidate.w, candidate.h)
             }
         }
 
@@ -307,6 +424,9 @@ private fun FaceReviewContent(
             if (rem.isEmpty()) null else cluster.copy(items = rem, count = rem.size)
         }
         val updatedSingles = current.unknownSingles.filterNot { shouldRemove(it) }
+        val anyGroupFinished = updatedPeople.size < current.people.size ||
+            updatedClusters.size < current.unknownClusters.size ||
+            (current.unknownSingles.isNotEmpty() && updatedSingles.isEmpty())
         val totalMatched = updatedPeople.sumOf { it.pendingCount }
         val prevLoadedUnknown = current.unknownClusters.sumOf { it.items.size } + current.unknownSingles.size
         val nextLoadedUnknown = updatedClusters.sumOf { it.items.size } + updatedSingles.size
@@ -323,7 +443,7 @@ private fun FaceReviewContent(
         }
 
         val nextTotalPending = totalMatched + nextTotalUnknown
-        overview = current.copy(
+        val updatedOverview = current.copy(
             people = updatedPeople,
             unknownClusters = updatedClusters,
             unknownSingles = updatedSingles,
@@ -334,18 +454,34 @@ private fun FaceReviewContent(
             totalPending = nextTotalPending
         )
         viewModel.updateFaceReviewPendingCount(nextTotalPending)
-        selectedIds = selectedIds - decidedIdSet
-        fullPhotoItemIds = fullPhotoItemIds - decidedIdSet
-        val activeStillHasItems = when (val r = route) {
-            FaceReviewRoute.Overview -> true
-            is FaceReviewRoute.Person -> updatedPeople.any { it.name == r.name }
-            is FaceReviewRoute.Cluster -> updatedClusters.any { it.clusterId == r.clusterId }
-            FaceReviewRoute.Singles -> updatedSingles.isNotEmpty()
-            FaceReviewRoute.AllUnknown -> nextLoadedUnknown > 0
+        var finishedActiveRoute = false
+        updateTabState { cur ->
+            val activeStillHasItems = when (val r = cur.route) {
+                FaceReviewRoute.Overview -> true
+                is FaceReviewRoute.Person -> updatedPeople.any { it.name == r.name }
+                is FaceReviewRoute.Cluster -> updatedClusters.any { it.clusterId == r.clusterId }
+                FaceReviewRoute.Singles -> updatedSingles.isNotEmpty()
+                FaceReviewRoute.AllUnknown -> nextLoadedUnknown > 0
+            }
+            if (!activeStillHasItems) {
+                finishedActiveRoute = true
+                cur.copy(
+                    overview = updatedOverview,
+                    route = FaceReviewRoute.Overview,
+                    selectedIds = emptySet(),
+                    fullPhotoItemIds = emptySet(),
+                    assignPersonInput = "",
+                    showOtherPersonBar = false
+                )
+            } else {
+                cur.copy(
+                    overview = updatedOverview,
+                    selectedIds = cur.selectedIds - decidedIdSet,
+                    fullPhotoItemIds = cur.fullPhotoItemIds - decidedIdSet
+                )
+            }
         }
-        if (!activeStillHasItems) {
-            openRoute(FaceReviewRoute.Overview)
-        }
+        return finishedActiveRoute || anyGroupFinished
     }
 
     fun submitDecisions(items: List<XmpFaceReviewItem>, action: String, targetName: String? = null) {
@@ -364,19 +500,35 @@ private fun FaceReviewContent(
             viewModel.submitFaceReviewDecisions(decisions)
                 .onSuccess { res ->
                     isBusy = false
-                    madeChanges = true
-                    onChangesMade()
+                    if (res.confirmed > 0) {
+                        madeChanges = true
+                        onChangesMade()
+                    }
                     if (res.failed > 0) {
+                        val succeededSet = res.succeededIds.toSet()
+                        val failedSet = res.failedIds.toSet()
+                        val succeededItems = when {
+                            succeededSet.isNotEmpty() -> items.filter { succeededSet.contains(it.id) }
+                            failedSet.isNotEmpty() -> items.filterNot { failedSet.contains(it.id) }
+                            else -> emptyList()
+                        }
+                        if (succeededItems.isNotEmpty()) {
+                            applyOptimisticRemoval(succeededItems, confirmedPersonName = resolvedTargetName)
+                        }
                         val baseSummary = context.getString(R.string.face_review_decided_summary, res.confirmed, res.dismissed)
                         val failNote = res.error?.let { " (${res.failed} failed: $it)" } ?: " (${res.failed} failed)"
                         showToast(baseSummary + failNote, Toast.LENGTH_LONG)
-                        loadOverview()
+                        loadOverview(isRefresh = true)
                     } else {
-                        applyOptimisticRemoval(items, confirmedPersonName = resolvedTargetName)
+                        val finishedGroup = applyOptimisticRemoval(items, confirmedPersonName = resolvedTargetName)
                         showToast(
                             context.getString(R.string.face_review_decided_summary, res.confirmed, res.dismissed),
                             Toast.LENGTH_SHORT
                         )
+                        // Automatically refresh Face Check overview when a person or unknown person finishes
+                        if (finishedGroup) {
+                            loadOverview(isRefresh = true)
+                        }
                     }
                 }
                 .onFailure { err ->
@@ -390,18 +542,18 @@ private fun FaceReviewContent(
     }
 
     fun handleBack() {
+        val cur = currentTabState()
         when {
-            route != FaceReviewRoute.Overview -> openRoute(FaceReviewRoute.Overview)
-            isPersonSearchActive -> {
-                isPersonSearchActive = false
-                personSearchQuery = ""
+            cur.route != FaceReviewRoute.Overview -> openRoute(FaceReviewRoute.Overview)
+            cur.isPersonSearchActive || cur.personSearchQuery.isNotEmpty() -> {
+                updateTabState { it.copy(isPersonSearchActive = false, personSearchQuery = "") }
             }
             !isEmbeddedTab -> onDismiss(madeChanges)
         }
     }
 
     val bodyContent: @Composable () -> Unit = {
-        BackHandler(enabled = !isEmbeddedTab || route != FaceReviewRoute.Overview || isPersonSearchActive) { handleBack() }
+        BackHandler(enabled = !isEmbeddedTab || route != FaceReviewRoute.Overview || isPersonSearchActive || personSearchQuery.isNotEmpty()) { handleBack() }
 
         Surface(
             modifier = Modifier
@@ -415,7 +567,56 @@ private fun FaceReviewContent(
                     .then(if (isEmbeddedTab) Modifier else Modifier.navigationBarsPadding().imePadding())
             ) {
                 val data = overview
+                val detailItems: List<XmpFaceReviewItem>
+                val detailTitle: String
+                val isPersonMode: Boolean
+                val activePersonName: String?
+                when (val r = route) {
+                    is FaceReviewRoute.Person -> {
+                        detailItems = data?.people?.firstOrNull { it.name == r.name }?.items.orEmpty()
+                        detailTitle = r.name
+                        isPersonMode = true
+                        activePersonName = r.name
+                    }
+                    is FaceReviewRoute.Cluster -> {
+                        val clusterIdx = data?.unknownClusters?.indexOfFirst { it.clusterId == r.clusterId } ?: -1
+                        detailItems = if (clusterIdx >= 0) data?.unknownClusters?.getOrNull(clusterIdx)?.items.orEmpty() else emptyList()
+                        detailTitle = stringResource(R.string.face_review_unknown_person_n, if (clusterIdx >= 0) clusterIdx + 1 else 1)
+                        isPersonMode = false
+                        activePersonName = null
+                    }
+                    FaceReviewRoute.Singles -> {
+                        detailItems = data?.unknownSingles.orEmpty()
+                        detailTitle = stringResource(R.string.face_review_singles_title)
+                        isPersonMode = false
+                        activePersonName = null
+                    }
+                    FaceReviewRoute.AllUnknown -> {
+                        detailItems = remember(data?.unknownClusters, data?.unknownSingles) {
+                            if (data == null) emptyList()
+                            else (data.unknownClusters.flatMap { it.items } + data.unknownSingles).distinctBy { it.id }
+                        }
+                        detailTitle = stringResource(R.string.face_review_all_unknown_title)
+                        isPersonMode = false
+                        activePersonName = null
+                    }
+                    FaceReviewRoute.Overview -> {
+                        detailItems = emptyList()
+                        detailTitle = ""
+                        isPersonMode = false
+                        activePersonName = null
+                    }
+                }
+                val topBarTitle = if (route == FaceReviewRoute.Overview) {
+                    stringResource(R.string.face_review_title)
+                } else {
+                    detailTitle
+                }
                 val subtitle = when {
+                    route != FaceReviewRoute.Overview -> {
+                        val selectedInDetail = detailItems.count { selectedIds.contains(it.id) }
+                        stringResource(R.string.face_review_selected_counter, selectedInDetail, detailItems.size)
+                    }
                     data == null -> ""
                     data.totalPending == 0 -> stringResource(R.string.face_review_all_caught_up)
                     else -> stringResource(
@@ -460,7 +661,7 @@ private fun FaceReviewContent(
                             if (expanded) {
                                 TextField(
                                     value = personSearchQuery,
-                                    onValueChange = { personSearchQuery = it },
+                                    onValueChange = { q -> updateTabState { it.copy(personSearchQuery = q) } },
                                     placeholder = {
                                         Text(
                                             text = stringResource(R.string.face_review_filter_people_placeholder),
@@ -488,7 +689,7 @@ private fun FaceReviewContent(
                             } else {
                                 Column {
                                     Text(
-                                        text = stringResource(R.string.face_review_title),
+                                        text = topBarTitle,
                                         style = MaterialTheme.typography.titleLarge,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1,
@@ -531,12 +732,15 @@ private fun FaceReviewContent(
                         if (route == FaceReviewRoute.Overview) {
                             IconButton(
                                 onClick = {
-                                    if (isPersonSearchActive && personSearchQuery.isNotEmpty()) {
-                                        personSearchQuery = ""
-                                    } else {
-                                        isPersonSearchActive = !isPersonSearchActive
-                                        if (!isPersonSearchActive) {
-                                            personSearchQuery = ""
+                                    updateTabState { cur ->
+                                        if (cur.isPersonSearchActive && cur.personSearchQuery.isNotEmpty()) {
+                                            cur.copy(personSearchQuery = "")
+                                        } else {
+                                            val next = !cur.isPersonSearchActive
+                                            cur.copy(
+                                                isPersonSearchActive = next,
+                                                personSearchQuery = if (!next) "" else cur.personSearchQuery
+                                            )
                                         }
                                     }
                                 },
@@ -557,7 +761,7 @@ private fun FaceReviewContent(
 
                         val showMaintenanceItems = data != null &&
                             data.enabled &&
-                            (data.dismissedFaces > 0 || data.trackedPhotoCount > 0)
+                            (data.dismissedFaces > 0 || (isAdmin && data.trackedPhotoCount > 0))
                         Box {
                             IconButton(
                                 onClick = { showOverflowMenu = true },
@@ -572,7 +776,9 @@ private fun FaceReviewContent(
                             }
                             DropdownMenu(
                                 expanded = showOverflowMenu,
-                                onDismissRequest = { showOverflowMenu = false }
+                                onDismissRequest = { showOverflowMenu = false },
+                                shape = RoundedCornerShape(16.dp),
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                             ) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.refresh)) },
@@ -582,10 +788,10 @@ private fun FaceReviewContent(
                                             contentDescription = null
                                         )
                                     },
-                                    enabled = !isLoading && !isBusy,
+                                    enabled = !isLoading && !isRefreshing && !isBusy,
                                     onClick = {
                                         showOverflowMenu = false
-                                        loadOverview()
+                                        loadOverview(isRefresh = true)
                                     },
                                     modifier = Modifier
                                         .tvFocus(shape = RoundedCornerShape(8.dp))
@@ -627,23 +833,25 @@ private fun FaceReviewContent(
                                             .tvFocus(shape = RoundedCornerShape(8.dp))
                                             .testTag("face_review_restore_all_item")
                                     )
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.face_review_cleanup_menu_item)) },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = Icons.Default.CleaningServices,
-                                                contentDescription = null
-                                            )
-                                        },
-                                        enabled = !isBusy && !isLoading && data.trackedPhotoCount > 0,
-                                        onClick = {
-                                            showOverflowMenu = false
-                                            pendingRestoreMode = "cleanup"
-                                        },
-                                        modifier = Modifier
-                                            .tvFocus(shape = RoundedCornerShape(8.dp))
-                                            .testTag("face_review_cleanup_db_item")
-                                    )
+                                    if (isAdmin) {
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.face_review_cleanup_menu_item)) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Default.CleaningServices,
+                                                    contentDescription = null
+                                                )
+                                            },
+                                            enabled = !isBusy && !isLoading && data.trackedPhotoCount > 0,
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                pendingRestoreMode = "cleanup"
+                                            },
+                                            modifier = Modifier
+                                                .tvFocus(shape = RoundedCornerShape(8.dp))
+                                                .testTag("face_review_cleanup_db_item")
+                                        )
+                                    }
                                 }
                                 if (isEmbeddedTab) {
                                     HorizontalDivider(
@@ -688,7 +896,10 @@ private fun FaceReviewContent(
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = topBarContainerColor
+                        containerColor = topBarContainerColor,
+                        titleContentColor = MaterialTheme.colorScheme.onSurface,
+                        navigationIconContentColor = MaterialTheme.colorScheme.onSurface,
+                        actionIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 )
                 HorizontalDivider(
@@ -722,7 +933,7 @@ private fun FaceReviewContent(
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                                 modifier = Modifier.weight(1f)
                             )
-                            if (data.status == "error" && data.workerRecoverable) {
+                            if (isAdmin && data.status == "error" && data.workerRecoverable) {
                                 Button(
                                     onClick = { executeResetWorker() },
                                     enabled = !isBusy && !isLoading,
@@ -738,7 +949,15 @@ private fun FaceReviewContent(
                     }
                 }
 
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                AdaptivePullToRefreshBox(
+                    isRefreshing = isRefreshing,
+                    onRefresh = {
+                        if (!isLoading && !isBusy) {
+                            loadOverview(isRefresh = true)
+                        }
+                    },
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                ) {
                     when {
                         isLoading -> {
                             Column(
@@ -756,158 +975,66 @@ private fun FaceReviewContent(
                         }
 
                         errorMessage != null -> {
-                            Column(
-                                modifier = Modifier
-                                    .align(Alignment.Center)
-                                    .padding(24.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.ErrorOutline,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.size(44.dp)
-                                )
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Text(
-                                    text = errorMessage ?: "",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.error,
-                                    textAlign = TextAlign.Center
-                                )
-                                Spacer(modifier = Modifier.height(12.dp))
-                                FilledTonalButton(onClick = { loadOverview() }) {
-                                    Text(stringResource(R.string.retry))
-                                }
-                            }
-                        }
-
-                        data == null || !data.enabled -> {
-                            Column(
-                                modifier = Modifier
-                                    .align(Alignment.Center)
-                                    .padding(24.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.FaceRetouchingOff,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(52.dp)
-                                )
-                                Spacer(modifier = Modifier.height(12.dp))
-                                Text(
-                                    text = stringResource(R.string.face_review_disabled_title),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    textAlign = TextAlign.Center
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = data?.problem ?: stringResource(R.string.face_review_disabled_desc),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                        }
-
-                        data.totalPending == 0 -> {
-                            Column(
-                                modifier = Modifier
-                                    .align(Alignment.Center)
-                                    .padding(24.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.CheckCircleOutline,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(52.dp)
-                                )
-                                Spacer(modifier = Modifier.height(12.dp))
-                                Text(
-                                    text = stringResource(R.string.face_review_empty_title),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    textAlign = TextAlign.Center
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = stringResource(R.string.face_review_empty_desc),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                        }
-
-                        route == FaceReviewRoute.Overview -> {
-                            FaceReviewOverviewContent(
-                                overview = data,
-                                viewModel = viewModel,
-                                cookies = cookies,
-                                mediaReloadVersions = mediaReloadVersions,
-                                personSearchQuery = personSearchQuery,
-                                onPersonSearchQueryChange = { personSearchQuery = it },
-                                unknownLimit = unknownLimit,
-                                isBusy = isBusy || isLoading,
-                                onLoadMoreUnknown = {
-                                    val nextLimit = (unknownLimit + 500).coerceAtMost(5000)
-                                    unknownLimit = nextLimit
-                                    loadOverview(limit = nextLimit)
-                                },
-                                onOpenPerson = { openRoute(FaceReviewRoute.Person(it)) },
-                                onOpenCluster = { openRoute(FaceReviewRoute.Cluster(it)) },
-                                onOpenSingles = { openRoute(FaceReviewRoute.Singles) },
-                                onOpenAllUnknown = { openRoute(FaceReviewRoute.AllUnknown) }
+                            ErrorStateView(
+                                message = errorMessage,
+                                onRetry = { loadOverview() }
                             )
                         }
 
-                        else -> {
-                            val currentItems: List<XmpFaceReviewItem>
-                            val detailTitle: String
-                            val isPersonMode: Boolean
-                            val activePersonName: String?
-                            when (val r = route) {
-                                is FaceReviewRoute.Person -> {
-                                    currentItems = data.people.firstOrNull { it.name == r.name }?.items.orEmpty()
-                                    detailTitle = r.name
-                                    isPersonMode = true
-                                    activePersonName = r.name
+                        data == null || !data.enabled -> {
+                            EmptyStateView(
+                                title = stringResource(R.string.face_review_disabled_title),
+                                subtitle = data?.problem ?: stringResource(R.string.face_review_disabled_desc),
+                                icon = Icons.Default.FaceRetouchingOff
+                            )
+                        }
+
+                        data.totalPending == 0 -> {
+                            EmptyStateView(
+                                title = stringResource(R.string.face_review_empty_title),
+                                subtitle = stringResource(R.string.face_review_empty_desc),
+                                icon = Icons.Default.CheckCircleOutline
+                            )
+                        }
+
+                        route == FaceReviewRoute.Overview -> {
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                if (!isPersonSearchActive && personSearchQuery.isNotBlank()) {
+                                    ActiveFilterBar(
+                                        query = personSearchQuery,
+                                        onClear = { updateTabState { it.copy(personSearchQuery = "") } },
+                                        onEdit = { updateTabState { it.copy(isPersonSearchActive = true) } }
+                                    )
                                 }
-                                is FaceReviewRoute.Cluster -> {
-                                    currentItems = data.unknownClusters.firstOrNull { it.clusterId == r.clusterId }?.items.orEmpty()
-                                    detailTitle = stringResource(R.string.face_review_unknown_person_n, r.clusterId)
-                                    isPersonMode = false
-                                    activePersonName = null
-                                }
-                                FaceReviewRoute.Singles -> {
-                                    currentItems = data.unknownSingles
-                                    detailTitle = stringResource(R.string.face_review_singles_title)
-                                    isPersonMode = false
-                                    activePersonName = null
-                                }
-                                FaceReviewRoute.AllUnknown -> {
-                                    currentItems = remember(data.unknownClusters, data.unknownSingles) {
-                                        (data.unknownClusters.flatMap { it.items } + data.unknownSingles).distinctBy { it.id }
-                                    }
-                                    detailTitle = stringResource(R.string.face_review_all_unknown_title)
-                                    isPersonMode = false
-                                    activePersonName = null
-                                }
-                                FaceReviewRoute.Overview -> {
-                                    currentItems = emptyList()
-                                    detailTitle = ""
-                                    isPersonMode = false
-                                    activePersonName = null
+                                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                    FaceReviewOverviewContent(
+                                        overview = data,
+                                        viewModel = viewModel,
+                                        cookies = cookies,
+                                        mediaReloadVersions = mediaReloadVersions,
+                                        personSearchQuery = personSearchQuery,
+                                        onPersonSearchQueryChange = { q -> updateTabState { it.copy(personSearchQuery = q) } },
+                                        unknownLimit = unknownLimit,
+                                        isBusy = isBusy || isLoading || isRefreshing,
+                                        onLoadMoreUnknown = {
+                                            val nextLimit = (currentTabState().unknownLimit + 500).coerceAtMost(5000)
+                                            updateTabState { it.copy(unknownLimit = nextLimit) }
+                                            loadOverview(limit = nextLimit, isRefresh = true)
+                                        },
+                                        onOpenPerson = { openRoute(FaceReviewRoute.Person(it)) },
+                                        onOpenCluster = { openRoute(FaceReviewRoute.Cluster(it)) },
+                                        onOpenSingles = { openRoute(FaceReviewRoute.Singles) },
+                                        onOpenAllUnknown = { openRoute(FaceReviewRoute.AllUnknown) }
+                                    )
                                 }
                             }
+                        }
 
+                        else -> {
                             FaceReviewDetailContent(
-                                title = detailTitle,
+                                scrollKey = "face_review_${route.scrollKeySuffix}",
                                 isPersonMode = isPersonMode,
-                                items = currentItems,
+                                items = detailItems,
                                 knownPeople = data.knownPeople,
                                 selectedIds = selectedIds,
                                 fullPhotoItemIds = fullPhotoItemIds,
@@ -918,27 +1045,39 @@ private fun FaceReviewContent(
                                 cookies = cookies,
                                 mediaReloadVersions = mediaReloadVersions,
                                 onToggleItemSelection = { id ->
-                                    selectedIds = if (selectedIds.contains(id)) selectedIds - id else selectedIds + id
+                                    updateTabState { cur ->
+                                        val next = if (cur.selectedIds.contains(id)) cur.selectedIds - id else cur.selectedIds + id
+                                        cur.copy(selectedIds = next)
+                                    }
                                 },
-                                onSelectAll = { selectedIds = currentItems.map { it.id }.toSet() },
-                                onClearSelection = { selectedIds = emptySet() },
+                                onSelectAll = {
+                                    val allIds = detailItems.map { it.id }.toSet()
+                                    updateTabState { it.copy(selectedIds = allIds) }
+                                },
+                                onClearSelection = { updateTabState { it.copy(selectedIds = emptySet()) } },
                                 onToggleFullPhoto = { id ->
-                                    fullPhotoItemIds = if (fullPhotoItemIds.contains(id)) fullPhotoItemIds - id else fullPhotoItemIds + id
+                                    updateTabState { cur ->
+                                        val next = if (cur.fullPhotoItemIds.contains(id)) cur.fullPhotoItemIds - id else cur.fullPhotoItemIds + id
+                                        cur.copy(fullPhotoItemIds = next)
+                                    }
                                 },
-                                onAssignPersonInputChange = { assignPersonInput = it },
-                                onToggleOtherPersonBar = { showOtherPersonBar = !showOtherPersonBar },
+                                onAssignPersonInputChange = { v -> updateTabState { it.copy(assignPersonInput = v) } },
+                                onToggleOtherPersonBar = { updateTabState { it.copy(showOtherPersonBar = !it.showOtherPersonBar) } },
                                 onConfirmSelected = {
-                                    val chosen = currentItems.filter { selectedIds.contains(it.id) }
+                                    val sel = currentTabState().selectedIds
+                                    val chosen = detailItems.filter { sel.contains(it.id) }
                                     submitDecisions(chosen, "confirm", activePersonName)
                                 },
                                 onAssignSelectedToPerson = { personName ->
-                                    val chosen = currentItems.filter { selectedIds.contains(it.id) }
+                                    val sel = currentTabState().selectedIds
+                                    val chosen = detailItems.filter { sel.contains(it.id) }
                                     if (personName.isNotBlank() && chosen.isNotEmpty()) {
                                         submitDecisions(chosen, "confirm", personName)
                                     }
                                 },
                                 onDismissSelected = {
-                                    val chosen = currentItems.filter { selectedIds.contains(it.id) }
+                                    val sel = currentTabState().selectedIds
+                                    val chosen = detailItems.filter { sel.contains(it.id) }
                                     submitDecisions(chosen, "dismiss", null)
                                 },
                                 onQuickConfirmSingle = { item ->
@@ -1076,16 +1215,18 @@ private fun FaceReviewContent(
                                 onQueryChange = { singleAssignInput = it },
                                 options = singlePersonOptions,
                                 onSelect = { opt ->
-                                    singleAssignItem = null
-                                    singleAssignInput = ""
-                                    submitDecisions(listOf(assignTarget), "confirm", opt.value)
+                                    if (!isBusy) {
+                                        singleAssignItem = null
+                                        singleAssignInput = ""
+                                        submitDecisions(listOf(assignTarget), "confirm", opt.value)
+                                    }
                                 },
                                 placeholder = stringResource(R.string.xmp_face_person_placeholder),
                                 inputTestTag = "face_review_single_assign_input",
                                 enabled = !isBusy,
                                 onSubmitRaw = {
                                     val trimmed = singleAssignInput.trim()
-                                    if (trimmed.isNotEmpty()) {
+                                    if (!isBusy && trimmed.isNotEmpty()) {
                                         singleAssignItem = null
                                         singleAssignInput = ""
                                         submitDecisions(listOf(assignTarget), "confirm", trimmed)
@@ -1098,13 +1239,17 @@ private fun FaceReviewContent(
                         Button(
                             onClick = {
                                 val trimmed = singleAssignInput.trim()
-                                if (trimmed.isNotEmpty()) {
+                                if (!isBusy && trimmed.isNotEmpty()) {
                                     singleAssignItem = null
                                     singleAssignInput = ""
                                     submitDecisions(listOf(assignTarget), "confirm", trimmed)
                                 }
                             },
                             enabled = !isBusy && singleAssignInput.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ActionAcceptGreen,
+                                contentColor = ActionOnAcceptGreen
+                            ),
                             modifier = Modifier.testTag("face_review_single_assign_confirm_button")
                         ) {
                             Text(stringResource(R.string.face_review_assign_confirm))
@@ -1156,7 +1301,7 @@ private fun FaceReviewOverviewContent(
     isBusy: Boolean,
     onLoadMoreUnknown: () -> Unit,
     onOpenPerson: (String) -> Unit,
-    onOpenCluster: (Int) -> Unit,
+    onOpenCluster: (String) -> Unit,
     onOpenSingles: () -> Unit,
     onOpenAllUnknown: () -> Unit
 ) {
@@ -1171,7 +1316,10 @@ private fun FaceReviewOverviewContent(
     }
     val isUnknownCapped = overview.loadedUnknownPending > 0 && overview.loadedUnknownPending < overview.totalUnknownPending
 
+    val overviewGridState = rememberPersistedLazyGridState(viewModel, "face_review_overview")
+
     LazyVerticalGrid(
+        state = overviewGridState,
         columns = GridCells.Adaptive(minSize = 152.dp),
         contentPadding = PaddingValues(16.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1310,7 +1458,7 @@ private fun FaceReviewOverviewContent(
                 }
             }
 
-            items(uniqueClusters, key = { cluster -> "cluster_${cluster.clusterId}" }) { cluster ->
+            itemsIndexed(uniqueClusters, key = { _, cluster -> "cluster_${cluster.clusterId}" }) { idx, cluster ->
                 Card(
                     onClick = { onOpenCluster(cluster.clusterId) },
                     shape = RoundedCornerShape(16.dp),
@@ -1334,7 +1482,7 @@ private fun FaceReviewOverviewContent(
                             mediaReloadVersions = mediaReloadVersions
                         )
                         Text(
-                            text = stringResource(R.string.face_review_unknown_person_n, cluster.clusterId),
+                            text = stringResource(R.string.face_review_unknown_person_n, idx + 1),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -1537,7 +1685,7 @@ private fun FaceReviewCollage(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FaceReviewDetailContent(
-    title: String,
+    scrollKey: String,
     isPersonMode: Boolean,
     items: List<XmpFaceReviewItem>,
     knownPeople: List<XmpKnownPerson>,
@@ -1571,6 +1719,10 @@ private fun FaceReviewDetailContent(
             createNewLabel = { String.format(newPersonTemplate, it) }
         )
     }
+    val detailGridState = rememberPersistedLazyGridState(viewModel, scrollKey)
+    val rejectColor = actionRejectColor()
+    val rejectBorder = actionRejectBorderColor()
+    val rejectContainer = actionRejectContainerColor()
 
     Column(modifier = Modifier.fillMaxSize()) {
         // Sticky action bar
@@ -1582,7 +1734,7 @@ private fun FaceReviewDetailContent(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
@@ -1590,22 +1742,15 @@ private fun FaceReviewDetailContent(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = title,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = stringResource(R.string.face_review_selected_counter, selectedCount, items.size),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Text(
+                        text = stringResource(R.string.face_review_selected_counter, selectedCount, items.size),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -1638,6 +1783,7 @@ private fun FaceReviewDetailContent(
                 }
 
                 if (isPersonMode) {
+                    val canBatchAct = !isBusy && selectedCount > 0
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1647,8 +1793,12 @@ private fun FaceReviewDetailContent(
                     ) {
                         Button(
                             onClick = onConfirmSelected,
-                            enabled = !isBusy && selectedCount > 0,
+                            enabled = canBatchAct,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ActionAcceptGreen,
+                                contentColor = ActionOnAcceptGreen
+                            ),
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("face_review_confirm_button")
@@ -1663,7 +1813,7 @@ private fun FaceReviewDetailContent(
                         }
                         FilledTonalButton(
                             onClick = onToggleOtherPersonBar,
-                            enabled = !isBusy && selectedCount > 0,
+                            enabled = canBatchAct,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                             modifier = Modifier
                                 .weight(1.15f)
@@ -1679,9 +1829,16 @@ private fun FaceReviewDetailContent(
                         }
                         OutlinedButton(
                             onClick = onDismissSelected,
-                            enabled = !isBusy && selectedCount > 0,
+                            enabled = canBatchAct,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (canBatchAct) rejectContainer else Color.Transparent,
+                                contentColor = rejectColor
+                            ),
+                            border = BorderStroke(
+                                1.dp,
+                                if (canBatchAct) rejectBorder else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+                            ),
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("face_review_dismiss_button")
@@ -1710,6 +1867,10 @@ private fun FaceReviewDetailContent(
                         Button(
                             onClick = { onAssignSelectedToPerson(assignPersonInput) },
                             enabled = !isBusy && selectedCount > 0 && assignPersonInput.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ActionAcceptGreen,
+                                contentColor = ActionOnAcceptGreen
+                            ),
                             modifier = Modifier.testTag("face_review_assign_other_button")
                         ) {
                             Text(stringResource(R.string.face_review_assign_confirm))
@@ -1737,6 +1898,10 @@ private fun FaceReviewDetailContent(
                             FilledIconButton(
                                 onClick = { onAssignSelectedToPerson(assignPersonInput) },
                                 enabled = canAssign,
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = ActionAcceptGreen,
+                                    contentColor = ActionOnAcceptGreen
+                                ),
                                 modifier = Modifier.testTag("face_review_assign_confirm_button")
                             ) {
                                 Icon(
@@ -1749,12 +1914,13 @@ private fun FaceReviewDetailContent(
                                 onClick = onDismissSelected,
                                 enabled = canDismiss,
                                 colors = IconButtonDefaults.outlinedIconButtonColors(
-                                    contentColor = MaterialTheme.colorScheme.error
+                                    containerColor = if (canDismiss) rejectContainer else Color.Transparent,
+                                    contentColor = rejectColor
                                 ),
                                 border = BorderStroke(
                                     1.dp,
                                     if (canDismiss) {
-                                        MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
+                                        rejectBorder
                                     } else {
                                         MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
                                     }
@@ -1775,6 +1941,7 @@ private fun FaceReviewDetailContent(
 
         // Face cards grid
         LazyVerticalGrid(
+            state = detailGridState,
             columns = GridCells.Adaptive(minSize = 160.dp),
             contentPadding = PaddingValues(16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1987,9 +2154,13 @@ private fun FaceReviewDetailContent(
                                     horizontalArrangement = Arrangement.SpaceEvenly,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    FilledTonalIconButton(
+                                    FilledIconButton(
                                         onClick = { onQuickConfirmSingle(item) },
                                         enabled = !isBusy,
+                                        colors = IconButtonDefaults.filledIconButtonColors(
+                                            containerColor = ActionAcceptGreen,
+                                            contentColor = ActionOnAcceptGreen
+                                        ),
                                         modifier = Modifier
                                             .weight(1f)
                                             .testTag("face_review_card_confirm_${item.id}")
@@ -2020,6 +2191,14 @@ private fun FaceReviewDetailContent(
                                     OutlinedIconButton(
                                         onClick = { onQuickDismissSingle(item) },
                                         enabled = !isBusy,
+                                        colors = IconButtonDefaults.outlinedIconButtonColors(
+                                            containerColor = if (!isBusy) rejectContainer else Color.Transparent,
+                                            contentColor = rejectColor
+                                        ),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (!isBusy) rejectBorder else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+                                        ),
                                         modifier = Modifier
                                             .weight(1f)
                                             .testTag("face_review_card_dismiss_${item.id}")
@@ -2027,7 +2206,6 @@ private fun FaceReviewDetailContent(
                                         Icon(
                                             imageVector = Icons.Default.Close,
                                             contentDescription = stringResource(R.string.face_review_dismiss),
-                                            tint = MaterialTheme.colorScheme.error,
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
@@ -2058,6 +2236,14 @@ private fun FaceReviewDetailContent(
                                     OutlinedIconButton(
                                         onClick = { onQuickDismissSingle(item) },
                                         enabled = !isBusy,
+                                        colors = IconButtonDefaults.outlinedIconButtonColors(
+                                            containerColor = if (!isBusy) rejectContainer else Color.Transparent,
+                                            contentColor = rejectColor
+                                        ),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (!isBusy) rejectBorder else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+                                        ),
                                         modifier = Modifier
                                             .weight(1f)
                                             .testTag("face_review_card_dismiss_${item.id}")
@@ -2065,7 +2251,6 @@ private fun FaceReviewDetailContent(
                                         Icon(
                                             imageVector = Icons.Default.Close,
                                             contentDescription = stringResource(R.string.face_review_dismiss),
-                                            tint = MaterialTheme.colorScheme.error,
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }

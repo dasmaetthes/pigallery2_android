@@ -37,6 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.CardColors
@@ -429,7 +430,8 @@ fun MediaGridCard(
     modifier: Modifier = Modifier,
     isFirstOverallMedia: Boolean = false,
     firstItemFocusRequester: FocusRequester? = null,
-    fallbackSquareAspectRatio: Boolean = false
+    fallbackSquareAspectRatio: Boolean = false,
+    showTagBadge: Boolean = true
 ) {
     val context = LocalContext.current
     val tvCapabilities = rememberTvCapabilities()
@@ -550,81 +552,87 @@ fun MediaGridCard(
                 modifier = Modifier.fillMaxSize()
             )
 
-            // Live Photo badge (top-start)
-            if (media.isLivePhoto && !media.isVideo) {
-                LivePhotoBadge(
+            // Top-left overlays: Live Photo badge and/or compact tag indicator
+            val showLiveBadge = media.isLivePhoto && !media.isVideo
+            val showTagIndicator = showTagBadge && media.hasTags
+            if (showLiveBadge || showTagIndicator) {
+                Row(
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(6.dp)
-                )
+                        .padding(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (showTagIndicator) {
+                        Box(
+                            modifier = Modifier
+                                .background(Color.Black.copy(alpha = 0.56f), RoundedCornerShape(4.dp))
+                                .padding(3.dp)
+                                .testTag("media_tag_badge"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.LocalOffer,
+                                contentDescription = stringResource(R.string.has_tags_cd),
+                                tint = Color.White,
+                                modifier = Modifier.size(11.dp)
+                            )
+                        }
+                    }
+                    if (showLiveBadge) {
+                        LivePhotoBadge()
+                    }
+                }
             }
 
-            // Unified video play overlay & duration pill (with crisp TV focus highlight)
+            // Compact bottom-left video pill (play triangle + small duration), matching reference gallery style
             if (media.isVideo) {
-                val videoBadgeScale by animateFloatAsState(
-                    targetValue = if (tvCapabilities.isTvMode && isFocused) 1.14f else 1f,
-                    animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
-                    label = "tvVideoBadgeScale"
-                )
+                val durationStr = formatVideoDuration(media.metadata?.duration)
                 val videoBadgeContainer by animateColorAsState(
                     targetValue = if (tvCapabilities.isTvMode && isFocused) {
                         MaterialTheme.colorScheme.primary
                     } else {
-                        Color.Black.copy(alpha = 0.52f)
+                        Color.Black.copy(alpha = 0.56f)
                     },
-                    label = "tvVideoBadgeColor"
+                    label = "videoDurationBadgeColor"
                 )
-                val videoBadgeIconTint by animateColorAsState(
+                val videoBadgeContentColor by animateColorAsState(
                     targetValue = if (tvCapabilities.isTvMode && isFocused) {
                         MaterialTheme.colorScheme.onPrimary
                     } else {
                         Color.White
                     },
-                    label = "tvVideoBadgeTint"
+                    label = "videoDurationBadgeTint"
                 )
-
-                Box(
+                Row(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            if (tvCapabilities.isTvMode && isFocused) Color.Black.copy(alpha = 0.10f)
-                            else Color.Black.copy(alpha = 0.2f)
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .graphicsLayer {
-                                scaleX = videoBadgeScale
-                                scaleY = videoBadgeScale
-                            }
-                            .background(videoBadgeContainer, CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = stringResource(R.string.video_cd),
-                            tint = videoBadgeIconTint,
-                            modifier = Modifier.size(24.dp)
+                        .align(if (tvCapabilities.isTvMode && isFocused) Alignment.TopEnd else Alignment.BottomStart)
+                        .padding(5.dp)
+                        .background(videoBadgeContainer, RoundedCornerShape(4.dp))
+                        .padding(
+                            start = 3.dp,
+                            end = if (durationStr.isNotEmpty()) 5.dp else 3.dp,
+                            top = 2.dp,
+                            bottom = 2.dp
                         )
-                    }
-                }
-
-                val durationStr = formatVideoDuration(media.metadata?.duration)
-                if (durationStr.isNotEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .align(if (tvCapabilities.isTvMode && isFocused) Alignment.TopEnd else Alignment.BottomEnd)
-                            .padding(6.dp)
-                            .background(Color.Black.copy(alpha = 0.68f), RoundedCornerShape(6.dp))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
+                        .testTag("video_duration_badge"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = stringResource(R.string.video_cd),
+                        tint = videoBadgeContentColor,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    if (durationStr.isNotEmpty()) {
                         Text(
                             text = durationStr,
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
+                            color = videoBadgeContentColor,
+                            fontSize = 10.sp,
+                            lineHeight = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1
                         )
                     }
                 }

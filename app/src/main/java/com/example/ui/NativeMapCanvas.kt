@@ -696,6 +696,8 @@ internal class NativeMapTileStore(
                     if (fromDisk) runCatching { diskFile.delete() }
                     failedTiles[key] = System.currentTimeMillis()
                 }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (oom: OutOfMemoryError) {
                 memoryCache.evictAll()
                 failedTiles[key] = System.currentTimeMillis()

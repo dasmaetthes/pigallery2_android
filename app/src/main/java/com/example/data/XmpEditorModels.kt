@@ -151,7 +151,7 @@ data class XmpFaceReviewPersonGroup(
 )
 
 data class XmpFaceReviewCluster(
-    val clusterId: Int,
+    val clusterId: String,
     val count: Int,
     val items: List<XmpFaceReviewItem>
 )
@@ -189,7 +189,9 @@ data class XmpFaceDecisionResult(
     val confirmed: Int = 0,
     val dismissed: Int = 0,
     val failed: Int = 0,
-    val error: String? = null
+    val error: String? = null,
+    val succeededIds: List<String> = emptyList(),
+    val failedIds: List<String> = emptyList()
 )
 
 data class XmpRestoreDismissedResult(
@@ -253,9 +255,16 @@ object XmpEditorHelper {
     }
 
     fun mergeLastFive(local: List<String>, server: List<String>): List<String> {
-        val merged = LinkedHashSet<String>()
-        local.forEach { if (it.isNotBlank()) merged.add(it.trim()) }
-        server.forEach { if (it.isNotBlank()) merged.add(it.trim()) }
+        val merged = ArrayList<String>(5)
+        val seenLower = HashSet<String>()
+        fun addUnique(raw: String) {
+            val trimmed = raw.trim()
+            if (trimmed.isNotEmpty() && seenLower.add(trimmed.lowercase())) {
+                merged.add(trimmed)
+            }
+        }
+        local.forEach { addUnique(it) }
+        server.forEach { addUnique(it) }
         return merged.take(5)
     }
 
@@ -646,8 +655,9 @@ object XmpEditorHelper {
             val items = (cm["items"] as? List<*>)?.mapNotNull { parseFaceReviewItem(it as? Map<*, *>) }
                 ?.distinctBy { it.id } ?: emptyList()
             if (items.isEmpty()) return@mapIndexedNotNull null
+            val rawClusterId = cm["clusterId"]?.toString()?.trim().takeIf { !it.isNullOrEmpty() }
             XmpFaceReviewCluster(
-                clusterId = (cm["clusterId"] as? Number)?.toInt() ?: (idx + 1),
+                clusterId = rawClusterId ?: "unk_${idx + 1}",
                 count = (cm["count"] as? Number)?.toInt() ?: items.size,
                 items = items
             )

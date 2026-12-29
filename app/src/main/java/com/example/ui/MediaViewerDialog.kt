@@ -475,6 +475,27 @@ fun MediaViewerDialog(
     val preparedVideoPlayers = remember { mutableStateMapOf<Int, VideoPlayerController>() }
     val videoDurations = remember { mutableStateMapOf<Int, Int>() }
 
+    // Pause active video, live photo, and slideshow playback whenever the app is backgrounded or screen locks
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE ||
+                event == androidx.lifecycle.Lifecycle.Event.ON_STOP
+            ) {
+                isVideoPlaying = false
+                isLivePhotoPlaying = false
+                isSlideshowPlaying = false
+                preparedVideoPlayers.values.forEach { player ->
+                    runCatching { player.pause() }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
     val activeVideoPlayer = preparedVideoPlayers[pagerState.currentPage]
     val metadataDurationMs = currentMedia.metadata?.duration?.toInt()?.takeIf { it > 0 } ?: 0
     val videoDuration = (videoDurations[pagerState.currentPage] ?: activeVideoPlayer?.duration?.toInt() ?: 0)
@@ -629,8 +650,8 @@ fun MediaViewerDialog(
             
             if (!isActive) break
             
-            // Wait if user currently has the menu open so viewer/bars do not dismiss underneath the popup
-            while (isActive && showMoreMenu) {
+            // Wait if user currently has the menu, XMP editor, or map open so viewer/bars do not advance or dismiss underneath
+            while (isActive && (showMoreMenu || showXmpMetadataEditor || isMapOpen)) {
                 kotlinx.coroutines.delay(200)
             }
             if (!isActive || !isSlideshowPlaying) break
@@ -996,9 +1017,11 @@ fun MediaViewerDialog(
                                     videoDurations[page] = duration
                                 }
                             },
-                            onDisposeVideo = {
-                                preparedVideoPlayers.remove(page)
-                                videoDurations.remove(page)
+                            onDisposeVideo = { disposedController ->
+                                if (preparedVideoPlayers[page] === disposedController) {
+                                    preparedVideoPlayers.remove(page)
+                                    videoDurations.remove(page)
+                                }
                             }
                         )
                     }
@@ -1271,6 +1294,8 @@ fun MediaViewerDialog(
                                                 if (showMoreMenu) {
                                                     showMoreMenu = false
                                                     isSlideshowPlaying = false
+                                                    isVideoPlaying = false
+                                                    isLivePhotoPlaying = false
                                                     showXmpMetadataEditor = true
                                                 }
                                             },
@@ -1671,8 +1696,16 @@ fun MediaViewerDialog(
                 viewModel = viewModel,
                 onDismiss = { showXmpMetadataEditor = false },
                 onSaved = {
-                    val relPath = viewModel.getXmpRelativePath(currentMedia)
-                    viewModel.invalidateAndReloadMedia(listOf(relPath))
+                    // GalleryViewModel.saveXmpPhotoMetadata already invalidates caches and bumps reload version.
+                },
+                mediaList = mediaList,
+                currentIndex = pagerState.currentPage,
+                onNavigateToIndex = { targetIndex ->
+                    if (targetIndex in mediaList.indices) {
+                        coroutineScope.launch {
+                            pagerState.scrollToPage(targetIndex)
+                        }
+                    }
                 }
             )
         }
@@ -1706,7 +1739,7 @@ fun MetadataContent(
     onOpenMap: (() -> Unit)? = null,
     onClose: () -> Unit
 ) {
-    var currentFileSize by remember(media.id) { mutableStateOf(media.metadata?.fileSize) }
+    var currentFileSize by remember(media.id, media.metadata?.fileSize) { mutableStateOf(media.metadata?.fileSize) }
     val scrollState = rememberScrollState()
     val coroutineScope = rememberCoroutineScope()
 
@@ -2088,26 +2121,29 @@ fun MediaViewerItem(
     showBars: Boolean,
     reloadVersion: Long = 0L,
     onVideoPrepared: (duration: Int, controller: VideoPlayerController) -> Unit,
-    onDisposeVideo: (() -> Unit)? = null
+    onDisposeVideo: ((VideoPlayerController) -> Unit)? = null
 ) {
     val isTv = rememberTvCapabilities().isTvMode
     val isLegacyOrLowRamTv = remember(context) { DeviceUtils.isLegacyOrLowRamTv(context) }
     val mediaUrl = viewModel.getOriginalMediaUrl(media)
+    val mediaKey = remember(media.id, media.parentPath, media.name) {
+        media.id?.toString() ?: "${media.parentPath.orEmpty()}/${media.name}"
+    }
 
     // Pinch to Zoom states (for images)
-    var scale by remember(media.id) { mutableFloatStateOf(1f) }
-    var offsetX by remember(media.id) { mutableFloatStateOf(0f) }
-    var offsetY by remember(media.id) { mutableFloatStateOf(0f) }
+    var scale by remember(mediaKey) { mutableFloatStateOf(1f) }
+    var offsetX by remember(mediaKey) { mutableFloatStateOf(0f) }
+    var offsetY by remember(mediaKey) { mutableFloatStateOf(0f) }
 
     Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.Center
     ) {
         if (media.isVideo) {
-            var isPreparing by remember(media.id) { mutableStateOf(true) }
-            var isBuffering by remember(media.id) { mutableStateOf(false) }
-            var hasError by remember(media.id) { mutableStateOf(false) }
-            var isPlayingState by remember(media.id) { mutableStateOf(false) }
+            var isPreparing by remember(mediaKey, mediaUrl, cookies) { mutableStateOf(true) }
+            var isBuffering by remember(mediaKey, mediaUrl, cookies) { mutableStateOf(false) }
+            var hasError by remember(mediaKey, mediaUrl, cookies) { mutableStateOf(false) }
+            var isPlayingState by remember(mediaKey, mediaUrl, cookies) { mutableStateOf(false) }
 
             val initialAspectRatio = remember(media) {
                 val w = media.metadata?.size?.width?.toFloat()
@@ -2116,7 +2152,7 @@ fun MediaViewerItem(
             }
             var videoAspectRatio by remember(media) { mutableStateOf(initialAspectRatio) }
 
-            val exoPlayer = remember(media.id, viewModel.api.client, isLegacyOrLowRamTv) {
+            val exoPlayer = remember(mediaKey, mediaUrl, cookies, viewModel.api.client, isLegacyOrLowRamTv) {
                 // Lighter memory buffers on older Android 9 / low-RAM TV hardware
                 val loadControl = DefaultLoadControl.Builder()
                     .setBufferDurationsMs(
@@ -2228,11 +2264,11 @@ fun MediaViewerItem(
                     exoPlayer.removeListener(listener)
                     exoPlayer.stop()
                     exoPlayer.release()
-                    onDisposeVideo?.invoke()
+                    onDisposeVideo?.invoke(controller)
                 }
             }
 
-            LaunchedEffect(isCurrentPage, isVideoPlaying) {
+            LaunchedEffect(exoPlayer, isCurrentPage, isVideoPlaying) {
                 if (isCurrentPage) {
                     if (exoPlayer.playbackState == Player.STATE_IDLE) {
                         exoPlayer.prepare()
@@ -2462,7 +2498,17 @@ fun MediaViewerItem(
                     Size.Zero
                 }
             }
-            var intrinsicSize by remember(media.id) { mutableStateOf(initialIntrinsicSize) }
+            var intrinsicSize by remember(media.id, media.parentPath, media.name) { mutableStateOf(initialIntrinsicSize) }
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            val faceLabelPaint = remember(density) {
+                android.graphics.Paint().apply {
+                    color = android.graphics.Color.WHITE
+                    textSize = with(density) { 14.sp.toPx() }
+                    isAntiAlias = true
+                    isFakeBoldText = true
+                    textAlign = android.graphics.Paint.Align.CENTER
+                }
+            }
 
             Box(
                 modifier = Modifier
@@ -2600,38 +2646,44 @@ fun MediaViewerItem(
                                     )
 
                                     // Draw face name (PiGallery2 style: white text, transparent dark background)
-                                    if (face.name != null) {
-                                        val paint = android.graphics.Paint().apply {
-                                            color = android.graphics.Color.WHITE
-                                            textSize = 14.sp.toPx()
-                                            isAntiAlias = true
-                                            isFakeBoldText = true
-                                            textAlign = android.graphics.Paint.Align.CENTER
+                                    val faceName = face.name?.trim()
+                                    if (!faceName.isNullOrEmpty()) {
+                                        val padH = 4.dp.toPx()
+                                        val padV = 4.dp.toPx()
+                                        val textWidth = faceLabelPaint.measureText(faceName)
+                                        val textHeight = faceLabelPaint.descent() - faceLabelPaint.ascent()
+                                        val pillW = textWidth + padH * 2f
+                                        val pillH = textHeight + padV * 2f
+
+                                        val minLeft = leftOffset
+                                        val maxLeft = (leftOffset + drawWidth - pillW).coerceAtLeast(minLeft)
+                                        val bgLeft = (boxLeft + boxW / 2f - pillW / 2f).coerceIn(minLeft, maxLeft)
+                                        val bgRight = bgLeft + pillW
+
+                                        val belowTop = boxTop + boxH + 4.dp.toPx()
+                                        val aboveTop = boxTop - pillH - 4.dp.toPx()
+                                        val maxTop = (topOffset + drawHeight - pillH).coerceAtLeast(topOffset)
+                                        val bgTop = if (belowTop + pillH <= topOffset + drawHeight) {
+                                            belowTop.coerceIn(topOffset, maxTop)
+                                        } else {
+                                            aboveTop.coerceIn(topOffset, maxTop)
                                         }
-
-                                        val textWidth = paint.measureText(face.name)
-                                        val textHeight = paint.descent() - paint.ascent()
-
-                                        val textCenterX = boxLeft + boxW / 2f
-                                        val textTop = boxTop + boxH + 4.dp.toPx() // Below the box
-                                        val bgLeft = textCenterX - textWidth / 2f - 4.dp.toPx()
-                                        val bgRight = textCenterX + textWidth / 2f + 4.dp.toPx()
-                                        val bgTop = textTop
-                                        val bgBottom = textTop + textHeight + 8.dp.toPx()
+                                        val bgBottom = bgTop + pillH
+                                        val clampedCenterX = (bgLeft + bgRight) / 2f
 
                                         // Background
                                         drawRoundRect(
-                                            color = Color(0x80000000), // rgba(0,0,0,0.2)
+                                            color = Color(0x80000000),
                                             topLeft = Offset(bgLeft, bgTop),
-                                            size = Size(bgRight - bgLeft, bgBottom - bgTop),
+                                            size = Size(pillW, pillH),
                                             cornerRadius = androidx.compose.ui.geometry.CornerRadius(5.dp.toPx())
                                         )
 
                                         drawContext.canvas.nativeCanvas.drawText(
-                                            face.name,
-                                            textCenterX,
-                                            bgBottom - 4.dp.toPx() - paint.descent(),
-                                            paint
+                                            faceName,
+                                            clampedCenterX,
+                                            bgBottom - padV - faceLabelPaint.descent(),
+                                            faceLabelPaint
                                         )
                                     }
                                 }
@@ -2910,13 +2962,23 @@ fun MetadataRow(
     }
 }
 
+internal fun sanitizeDownloadFileName(fileName: String): String {
+    val baseName = fileName.substringAfterLast('/').substringAfterLast('\\')
+    val cleaned = baseName
+        .replace("..", "")
+        .replace(Regex("[\\r\\n\\u0000]"), "")
+        .trim()
+    return cleaned.ifBlank { "media_download" }
+}
+
 private fun downloadFile(context: Context, url: String, fileName: String, cookies: String) {
     try {
+        val safeFileName = sanitizeDownloadFileName(fileName)
         val request = DownloadManager.Request(url.toUri())
-            .setTitle(fileName)
+            .setTitle(safeFileName)
             .setDescription(context.getString(R.string.download_description))
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, safeFileName)
             .apply {
                 if (cookies.isNotEmpty()) {
                     addRequestHeader("Cookie", cookies)
@@ -2925,7 +2987,7 @@ private fun downloadFile(context: Context, url: String, fileName: String, cookie
 
         val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
         downloadManager.enqueue(request)
-        Toast.makeText(context, context.getString(R.string.download_started_single, fileName), Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, context.getString(R.string.download_started_single, safeFileName), Toast.LENGTH_SHORT).show()
     } catch (e: Exception) {
         Toast.makeText(context, context.getString(R.string.download_failed_single, e.localizedMessage ?: ""), Toast.LENGTH_LONG).show()
     }

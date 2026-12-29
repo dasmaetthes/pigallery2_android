@@ -52,6 +52,7 @@ fun RediscoverTabContent(
     val spacing by viewModel.spacing.collectAsState()
     val cornerRadius by viewModel.cornerRadius.collectAsState()
     val aspectRatio by viewModel.aspectRatio.collectAsState()
+    val showTagBadge by viewModel.showTagBadge.collectAsState()
 
     AdaptivePullToRefreshBox(
         isRefreshing = isRefreshing,
@@ -192,7 +193,8 @@ fun RediscoverTabContent(
                                     viewModel = viewModel,
                                     onMediaClick = { clicked -> viewModel.selectMedia(clicked, mediaList) },
                                     onToggleSelect = { if (tvCapabilities.allowMultiSelect) viewModel.toggleSelectMedia(media) },
-                                    fallbackSquareAspectRatio = true
+                                    fallbackSquareAspectRatio = true,
+                                    showTagBadge = showTagBadge
                                 )
                             }
                         }

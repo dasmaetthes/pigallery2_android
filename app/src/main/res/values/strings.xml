@@ -331,6 +331,9 @@
     <string name="view">View</string>
     <string name="show_folder_item_count">Show Folder Item Count</string>
     <string name="show_folder_item_count_desc">Display media count under subfolders</string>
+    <string name="show_tag_badge">Show Tag Indicator</string>
+    <string name="show_tag_badge_desc">Show a small tag icon in the top-left corner of tagged photos and videos</string>
+    <string name="has_tags_cd">Has tags</string>
     <string name="max_brightness">Max Brightness</string>
     <string name="max_brightness_desc" formatted="false">Override system brightness and set to 100%</string>
     <string name="items_per_row_portrait">Items Per Row (Portrait)</string>
@@ -582,7 +585,7 @@
     <string name="xmp_editor_checking">Checking server for PiGallery2XMPEditor extension…</string>
     <string name="xmp_editor_recheck_cd">Re-check PiGallery2XMPEditor extension availability</string>
     <string name="edit_metadata">Edit metadata</string>
-    <string name="batch_edit_metadata">Batch edit metadata</string>
+    <string name="batch_edit_metadata">Edit metadata</string>
     <string name="face_check_title">Face Check</string>
     <string name="face_review_title">Face Review</string>
     <string name="xmp_loading_metadata">Loading metadata…</string>
@@ -609,9 +612,12 @@
     <string name="xmp_create_new_tag">+ Create new: \"%1$s\"</string>
     <string name="xmp_last_five_label">Last 5</string>
     <string name="xmp_unsaved_title">Unsaved changes</string>
-    <string name="xmp_unsaved_message">You have unsaved metadata changes. Discard them?</string>
+    <string name="xmp_unsaved_message">Discard unsaved changes?</string>
     <string name="xmp_keep_editing">Keep editing</string>
     <string name="xmp_discard_close">Discard &amp; close</string>
+    <string name="xmp_discard_button">Discard</string>
+    <string name="xmp_editor_prev_photo_cd">Previous photo</string>
+    <string name="xmp_editor_next_photo_cd">Next photo</string>
     <string name="xmp_batch_selected_count">%1$d selected</string>
     <string name="xmp_batch_empty_changes">Add or remove at least one tag, or change the rating first.</string>
     <string name="xmp_batch_remove_item_cd">Remove %1$s from batch</string>

@@ -18,8 +18,28 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+
+val ActionAcceptGreen = Color(0xFF1B8746)
+val ActionOnAcceptGreen = Color(0xFFFFFFFF)
+val ActionRejectRedDark = Color(0xFFEF5350)
+val ActionRejectRedLight = Color(0xFFC62828)
+val ActionRejectBorderDark = Color(0xFFD9383A)
+val ActionRejectBorderLight = Color(0xFFD32F2F)
+
+@Composable
+fun actionRejectColor(): Color =
+    if (MaterialTheme.colorScheme.background.luminance() < 0.5f) ActionRejectRedDark else ActionRejectRedLight
+
+@Composable
+fun actionRejectBorderColor(): Color =
+    if (MaterialTheme.colorScheme.background.luminance() < 0.5f) ActionRejectBorderDark else ActionRejectBorderLight
+
+@Composable
+fun actionRejectContainerColor(): Color =
+    actionRejectColor().copy(alpha = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) 0.14f else 0.08f)
 
 val AppShapes = Shapes(
     extraSmall = RoundedCornerShape(4.dp),

@@ -45,7 +45,7 @@ class MainActivity : FragmentActivity() {
         
         try {
             val prefs = PreferencesManager(this)
-            com.example.util.AppImageLoaderFactory.install(this, prefs.allowInsecureSsl, force = true)
+            com.example.util.AppImageLoaderFactory.install(this, prefs.allowInsecureSsl, force = false)
         } catch (e: Exception) {
             e.printStackTrace()
         }
@@ -86,7 +86,7 @@ class MainActivity : FragmentActivity() {
             val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
             androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
                 val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-                    if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                    if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP && !isChangingConfigurations) {
                         if (tvCapabilities.allowItemLocking && viewModel.isBiometricLockEnabled.value) {
                             viewModel.lockApp()
                         }

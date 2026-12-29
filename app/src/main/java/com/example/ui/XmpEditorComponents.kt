@@ -210,6 +210,9 @@ fun FaceCropThumbnail(
         ImageRequest.Builder(context)
             .data(imageUrl)
             .crossfade(false)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(if (reloadVersion > 0L) CachePolicy.WRITE_ONLY else CachePolicy.ENABLED)
+            .networkCachePolicy(CachePolicy.ENABLED)
             .size(maxSizePx, maxSizePx)
             .scale(coil.size.Scale.FIT)
             .apply {
@@ -418,7 +421,10 @@ fun XmpAutocompleteField(
                 },
                 trailingIcon = {
                     if (query.isNotEmpty()) {
-                        IconButton(onClick = { onQueryChange("") }) {
+                        IconButton(
+                            onClick = { onQueryChange("") },
+                            enabled = enabled
+                        ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
                                 contentDescription = stringResource(R.string.cancel),
@@ -430,11 +436,15 @@ fun XmpAutocompleteField(
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(
                     onDone = {
-                        val first = options.firstOrNull()
-                        if (first != null) {
-                            onSelect(first)
-                        } else {
-                            onSubmitRaw?.invoke()
+                        val trimmed = query.trim()
+                        val exact = options.firstOrNull { opt ->
+                            opt.value.equals(trimmed, ignoreCase = true) ||
+                                opt.label.equals(trimmed, ignoreCase = true)
+                        }
+                        when {
+                            exact != null -> onSelect(exact)
+                            onSubmitRaw != null -> onSubmitRaw.invoke()
+                            else -> options.firstOrNull()?.let { onSelect(it) }
                         }
                     }
                 ),
@@ -471,7 +481,7 @@ fun XmpAutocompleteField(
                 Column(
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    options.take(6).forEachIndexed { idx, opt ->
+                    options.take(7).forEachIndexed { idx, opt ->
                         if (idx > 0) {
                             HorizontalDivider(
                                 thickness = 0.5.dp,
@@ -669,6 +679,11 @@ internal fun buildTagAutocompleteOptions(
     allTags.forEach { if (it.isNotBlank()) pool.add(it) }
 
     val lowerQuery = trimmed.lowercase()
+    val normalized = XmpEditorHelper.normalizeTag(trimmed, delimiter)
+    val exactExists = pool.any { it.equals(normalized, ignoreCase = true) } ||
+        excludedLower.contains(normalized.lowercase())
+    val needsCreateNew = normalized.isNotEmpty() && !exactExists
+    val maxMatches = if (needsCreateNew) 5 else 6
     val matches = pool.filter { tag ->
         !excludedLower.contains(tag.lowercase()) && (
             tag.lowercase().contains(lowerQuery) ||
@@ -678,7 +693,7 @@ internal fun buildTagAutocompleteOptions(
         compareByDescending<String> { XmpEditorHelper.getTagLeaf(it, delimiter).lowercase().startsWith(lowerQuery) }
             .thenByDescending { counts[it] ?: 0 }
             .thenBy { it.lowercase() }
-    ).take(6)
+    ).take(maxMatches)
 
     val result = matches.map { tag ->
         val leaf = XmpEditorHelper.getTagLeaf(tag, delimiter)
@@ -691,10 +706,7 @@ internal fun buildTagAutocompleteOptions(
         )
     }.toMutableList()
 
-    val normalized = XmpEditorHelper.normalizeTag(trimmed, delimiter)
-    val exactExists = pool.any { it.equals(normalized, ignoreCase = true) } ||
-        excludedLower.contains(normalized.lowercase())
-    if (normalized.isNotEmpty() && !exactExists) {
+    if (needsCreateNew) {
         result.add(
             XmpAutocompleteOption(
                 value = normalized,
@@ -715,13 +727,15 @@ internal fun buildPersonAutocompleteOptions(
     val trimmed = query.trim()
     if (trimmed.isEmpty() && !showTopWhenEmpty) return emptyList()
     val lower = trimmed.lowercase()
+    val needsCreateNew = trimmed.isNotEmpty() && !people.any { it.name.equals(trimmed, ignoreCase = true) }
+    val maxMatches = if (needsCreateNew) 5 else 6
     val matches = people.filter { p ->
         lower.isEmpty() || p.name.lowercase().contains(lower)
     }.sortedWith(
         compareByDescending<com.example.data.XmpKnownPerson> { lower.isNotEmpty() && it.name.lowercase().startsWith(lower) }
             .thenByDescending { it.count }
             .thenBy { it.name.lowercase() }
-    ).take(6)
+    ).take(maxMatches)
 
     val result = matches.map { p ->
         XmpAutocompleteOption(
@@ -731,7 +745,7 @@ internal fun buildPersonAutocompleteOptions(
         )
     }.toMutableList()
 
-    if (trimmed.isNotEmpty() && !people.any { it.name.equals(trimmed, ignoreCase = true) }) {
+    if (needsCreateNew) {
         result.add(
             XmpAutocompleteOption(
                 value = trimmed,

@@ -35,6 +35,7 @@ class PreferencesManager(context: Context) {
         private const val KEY_PRELOAD_PATH_SUFFIX = "preload_path_suffix"
         private const val KEY_VIDEO_PATH_SUFFIX = "video_path_suffix"
         private const val KEY_SHOW_DIR_ITEM_COUNT = "show_dir_item_count"
+        private const val KEY_SHOW_TAG_BADGE = "show_tag_badge"
         private const val KEY_ITEMS_PER_ROW = "items_per_row"
         private const val KEY_ITEMS_PER_ROW_PORTRAIT = "items_per_row_portrait"
         private const val KEY_ITEMS_PER_ROW_LANDSCAPE = "items_per_row_landscape"
@@ -292,6 +293,10 @@ class PreferencesManager(context: Context) {
     var showDirectoryItemCount: Boolean
         get() = prefs.getBoolean(KEY_SHOW_DIR_ITEM_COUNT, true)
         set(value) = prefs.edit { putBoolean(KEY_SHOW_DIR_ITEM_COUNT, value) }
+
+    var showTagBadge: Boolean
+        get() = prefs.getBoolean(KEY_SHOW_TAG_BADGE, true)
+        set(value) = prefs.edit { putBoolean(KEY_SHOW_TAG_BADGE, value) }
 
     var itemsPerRow: Int
         get() = prefs.getInt(KEY_ITEMS_PER_ROW, 3)

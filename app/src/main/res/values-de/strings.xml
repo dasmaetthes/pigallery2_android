@@ -331,6 +331,9 @@
     <string name="view">Ansicht</string>
     <string name="show_folder_item_count">Elementanzahl in Ordnern anzeigen</string>
     <string name="show_folder_item_count_desc">Medienanzahl bei Unterordnern anzeigen</string>
+    <string name="show_tag_badge">Tag-Symbol anzeigen</string>
+    <string name="show_tag_badge_desc">Kleines Tag-Symbol oben links bei markierten Fotos und Videos anzeigen</string>
+    <string name="has_tags_cd">Hat Tags</string>
     <string name="max_brightness">Maximale Helligkeit</string>
     <string name="max_brightness_desc" formatted="false">Systemhelligkeit im Betrachter auf 100 % setzen</string>
     <string name="items_per_row_portrait">Elemente pro Reihe (Hochformat)</string>
@@ -582,7 +585,7 @@
     <string name="xmp_editor_checking">Prüfe Server auf PiGallery2XMPEditor-Erweiterung…</string>
     <string name="xmp_editor_recheck_cd">Verfügbarkeit der PiGallery2XMPEditor-Erweiterung erneut prüfen</string>
     <string name="edit_metadata">Metadaten bearbeiten</string>
-    <string name="batch_edit_metadata">Metadaten stapelweise bearbeiten</string>
+    <string name="batch_edit_metadata">Metadaten bearbeiten</string>
     <string name="face_check_title">Gesichter prüfen</string>
     <string name="face_review_title">Gesichter prüfen</string>
     <string name="xmp_loading_metadata">Metadaten werden geladen…</string>
@@ -609,9 +612,12 @@
     <string name="xmp_create_new_tag">+ Neu erstellen: „%1$s“</string>
     <string name="xmp_last_five_label">Letzte 5</string>
     <string name="xmp_unsaved_title">Ungespeicherte Änderungen</string>
-    <string name="xmp_unsaved_message">Du hast ungespeicherte Änderungen. Wirklich verwerfen?</string>
+    <string name="xmp_unsaved_message">Ungespeicherte Änderungen verwerfen?</string>
     <string name="xmp_keep_editing">Weiter bearbeiten</string>
     <string name="xmp_discard_close">Verwerfen &amp; schließen</string>
+    <string name="xmp_discard_button">Verwerfen</string>
+    <string name="xmp_editor_prev_photo_cd">Vorheriges Foto</string>
+    <string name="xmp_editor_next_photo_cd">Nächstes Foto</string>
     <string name="xmp_batch_selected_count">%1$d ausgewählt</string>
     <string name="xmp_batch_empty_changes">Füge zuerst mindestens ein Tag hinzu/entferne es oder ändere die Bewertung.</string>
     <string name="xmp_batch_remove_item_cd">%1$s aus Auswahl entfernen</string>

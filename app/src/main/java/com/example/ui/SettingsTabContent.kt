@@ -474,6 +474,44 @@ fun SettingsTabContent(
                             )
                         }
 
+                        Spacer(modifier = Modifier.height(16.dp))
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        val showTagBadge by viewModel.showTagBadge.collectAsState()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .tvFocus(shape = RoundedCornerShape(12.dp))
+                                .clickable { viewModel.setShowTagBadge(!showTagBadge) }
+                                .padding(vertical = 4.dp, horizontal = 4.dp)
+                                .testTag("settings_show_tag_badge_row"),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.show_tag_badge),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = stringResource(R.string.show_tag_badge_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = showTagBadge,
+                                onCheckedChange = { viewModel.setShowTagBadge(it) },
+                                modifier = Modifier.testTag("settings_show_tag_badge_switch")
+                            )
+                        }
+
                         if (!isTv) {
                             Spacer(modifier = Modifier.height(16.dp))
                             HorizontalDivider(

@@ -63,8 +63,19 @@ class XmpEditorApi(
         } ?: throw IOException("Server returned invalid JSON.")
 
         val errorObj = parsed["error"]
-        if (errorObj != null) {
-            val msg = (errorObj as? Map<*, *>)?.get("message")?.toString() ?: errorObj.toString()
+        val hasError = when (errorObj) {
+            null -> false
+            is Boolean -> errorObj
+            is String -> errorObj.isNotBlank()
+            else -> true
+        }
+        if (hasError) {
+            val msg = when (errorObj) {
+                is Map<*, *> -> errorObj["message"]?.toString()?.takeIf { it.isNotBlank() }
+                    ?: errorObj["details"]?.toString()?.takeIf { it.isNotBlank() }
+                    ?: errorObj.toString()
+                else -> errorObj.toString()
+            }
             throw IOException(msg)
         }
         return (parsed["result"] as? Map<*, *>) ?: parsed
@@ -81,7 +92,17 @@ class XmpEditorApi(
     @Volatile
     private var cachedHeavyClient: OkHttpClient? = null
 
-    private fun httpClientFor(isHeavy: Boolean): OkHttpClient {
+    private val heavyDispatcher by lazy {
+        okhttp3.Dispatcher().apply {
+            maxRequests = 4
+            maxRequestsPerHost = 2
+        }
+    }
+    private val heavyConnectionPool by lazy {
+        okhttp3.ConnectionPool(2, 2, TimeUnit.MINUTES)
+    }
+
+    internal fun httpClientFor(isHeavy: Boolean): OkHttpClient {
         val base = clientProvider()
         if (!isHeavy) return base
         val cached = cachedHeavyClient
@@ -94,6 +115,8 @@ class XmpEditorApi(
                 again
             } else {
                 base.newBuilder()
+                    .dispatcher(heavyDispatcher)
+                    .connectionPool(heavyConnectionPool)
                     .readTimeout(90, TimeUnit.SECONDS)
                     .writeTimeout(90, TimeUnit.SECONDS)
                     .build()
@@ -334,6 +357,9 @@ class XmpEditorApi(
         prefs.xmpEditorBasePath = caps.basePath
         prefs.xmpEditorMaxBatchSize = caps.maxBatchSize
         prefs.xmpEditorDelimiter = caps.delimiter
+        if (caps.userRole > 0) {
+            prefs.userRole = caps.userRole
+        }
     }
 
     fun buildPreviewUrl(
@@ -530,7 +556,8 @@ class XmpEditorApi(
         var totalFailed = 0
         val allResults = ArrayList<XmpBatchItemResult>()
 
-        for (chunk in cleanItems.chunked(chunkSize)) {
+        val chunks = cleanItems.chunked(chunkSize)
+        chunks.forEachIndexed { chunkIdx, chunk ->
             val payload = LinkedHashMap<String, Any?>()
             payload["items"] = chunk
             if (addTags.isNotEmpty()) payload["addTags"] = addTags
@@ -538,14 +565,26 @@ class XmpEditorApi(
             if (newlyAdded.isNotEmpty()) payload["newlyAdded"] = newlyAdded
             if (rating != null) payload["rating"] = rating.coerceIn(0, 5)
 
-            val map = executeJson(
-                url = url,
-                cookies = cookies,
-                method = "POST",
-                jsonBody = payload,
-                serverUrl = sanitizedUrl,
-                apiPrefix = apiPrefix
-            )
+            val map = try {
+                executeJson(
+                    url = url,
+                    cookies = cookies,
+                    method = "POST",
+                    jsonBody = payload,
+                    serverUrl = sanitizedUrl,
+                    apiPrefix = apiPrefix
+                )
+            } catch (auth: UnauthorizedSessionException) {
+                throw auth
+            } catch (e: IOException) {
+                if (chunkIdx == 0 || totalSaved == 0) throw e
+                val errMsg = e.localizedMessage ?: e.message ?: "Batch chunk failed"
+                totalFailed += chunk.size
+                chunk.forEach { itemPath ->
+                    allResults.add(XmpBatchItemResult(item = itemPath, saved = false, error = errMsg))
+                }
+                return@forEachIndexed
+            }
             totalSaved += (map["saved"] as? Number)?.toInt() ?: 0
             totalFailed += (map["failed"] as? Number)?.toInt() ?: 0
             val resultsList = map["results"] as? List<*>
@@ -569,10 +608,12 @@ class XmpEditorApi(
         serverUrl: String,
         cookies: String,
         apiPrefix: String,
-        limit: Int = 500
+        limit: Int = 500,
+        fresh: Boolean = false
     ): XmpFaceReviewOverview {
         val sanitizedUrl = PiGalleryApi.ensureHttpUrl(serverUrl).trimEnd('/')
-        val url = "$sanitizedUrl${resolveBasePath(apiPrefix)}/xmp/faces-review?limit=$limit"
+        val freshParam = if (fresh) "&fresh=1" else ""
+        val url = "$sanitizedUrl${resolveBasePath(apiPrefix)}/xmp/faces-review?limit=$limit$freshParam"
         val map = executeJson(url = url, cookies = cookies, isHeavy = true)
         return XmpEditorHelper.parseFaceReviewOverview(map)
     }
@@ -590,7 +631,10 @@ class XmpEditorApi(
         var dismissed = 0
         var failed = 0
         var firstError: String? = null
-        for (chunk in decisions.chunked(100)) {
+        val succeededIds = LinkedHashSet<String>()
+        val failedIds = LinkedHashSet<String>()
+        val chunks = decisions.chunked(100)
+        chunks.forEachIndexed { chunkIdx, chunk ->
             val payload = mapOf(
                 "decisions" to chunk.map { d ->
                     val m = LinkedHashMap<String, Any?>()
@@ -601,21 +645,57 @@ class XmpEditorApi(
                     m
                 }
             )
-            val map = executeJson(
-                url = url,
-                cookies = cookies,
-                method = "POST",
-                jsonBody = payload,
-                serverUrl = sanitizedUrl,
-                apiPrefix = apiPrefix,
-                isHeavy = true
-            )
+            val map = try {
+                executeJson(
+                    url = url,
+                    cookies = cookies,
+                    method = "POST",
+                    jsonBody = payload,
+                    serverUrl = sanitizedUrl,
+                    apiPrefix = apiPrefix,
+                    isHeavy = true
+                )
+            } catch (auth: UnauthorizedSessionException) {
+                throw auth
+            } catch (e: IOException) {
+                if (chunkIdx == 0 || (confirmed == 0 && dismissed == 0)) throw e
+                failed += chunk.size
+                chunk.forEach { failedIds.add(it.id) }
+                if (firstError == null) {
+                    firstError = e.localizedMessage ?: e.message ?: "Decision chunk failed"
+                }
+                return@forEachIndexed
+            }
             confirmed += (map["confirmed"] as? Number)?.toInt() ?: 0
             dismissed += (map["dismissed"] as? Number)?.toInt() ?: 0
             failed += (map["failed"] as? Number)?.toInt() ?: 0
+            val resultsList = map["results"] as? List<*>
+            resultsList?.forEach { entry ->
+                val rm = entry as? Map<*, *> ?: return@forEach
+                val rawSucceeded = rm["succeededIds"] as? List<*>
+                val rawFailed = rm["failedIds"] as? List<*>
+                if (rawSucceeded != null || rawFailed != null) {
+                    rawSucceeded?.forEach { sid ->
+                        sid?.toString()?.takeIf { it.isNotBlank() }?.let { succeededIds.add(it) }
+                    }
+                    rawFailed?.forEach { fid ->
+                        fid?.toString()?.takeIf { it.isNotBlank() }?.let { failedIds.add(it) }
+                    }
+                } else {
+                    val ok = rm["ok"] as? Boolean ?: false
+                    val pathKey = PiGalleryApi.cleanServerPath(rm["relativePath"]?.toString().orEmpty())
+                    if (pathKey.isNotEmpty()) {
+                        chunk.filter {
+                            PiGalleryApi.cleanServerPath(it.relativePath).equals(pathKey, ignoreCase = true)
+                        }.forEach { d ->
+                            if (ok) succeededIds.add(d.id) else failedIds.add(d.id)
+                        }
+                    }
+                }
+            }
             if (firstError == null) {
                 firstError = map["error"]?.toString()?.takeIf { it.isNotBlank() }
-                    ?: (map["results"] as? List<*>)?.firstNotNullOfOrNull { entry ->
+                    ?: resultsList?.firstNotNullOfOrNull { entry ->
                         (entry as? Map<*, *>)?.get("error")?.toString()?.takeIf { it.isNotBlank() }
                     }
                     ?: (map["errors"] as? List<*>)?.firstNotNullOfOrNull { entry ->
@@ -632,7 +712,9 @@ class XmpEditorApi(
             confirmed = confirmed,
             dismissed = dismissed,
             failed = failed,
-            error = firstError
+            error = firstError,
+            succeededIds = succeededIds.toList(),
+            failedIds = failedIds.toList()
         )
     }
 
