@@ -189,7 +189,7 @@ private fun MapViewContainer(
         geotaggedMedia
             .distinctBy { it.mapStableKey() }
             .sortedBy {
-                DateUtils.getLocalTimeMs(it.metadata?.creationDate, it.metadata?.creationDateOffset)
+                DateUtils.getLocalTimeMs(it.metadata?.creationDate, it.metadata?.creationDateOffset, isVideo = it.isVideo)
             }
     }
     var activeMediaId by remember(sortedMedia, initialMediaId) {
@@ -763,7 +763,8 @@ private fun MapViewContainer(
                             val dateStr = DateUtils.formatMediaDate(
                                 media.metadata?.creationDate,
                                 media.metadata?.creationDateOffset,
-                                unknownLabel = unknownLabel
+                                unknownLabel = unknownLabel,
+                                isVideo = media.isVideo
                             )
                             Text(
                                 text = dateStr,

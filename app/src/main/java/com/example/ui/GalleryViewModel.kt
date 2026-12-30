@@ -2173,14 +2173,14 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     if (mAsc) {
                         media.sortedWith(
                             compareBy<ApiMedia> { 
-                                val time = DateUtils.getLocalTimeMs(it.metadata?.creationDate, it.metadata?.creationDateOffset)
+                                val time = DateUtils.getLocalTimeMs(it.metadata?.creationDate, it.metadata?.creationDateOffset, isVideo = it.isVideo)
                                 if (time <= 0L) Long.MAX_VALUE else time
                             }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
                         )
                     } else {
                         media.sortedWith(
                             compareByDescending<ApiMedia> { 
-                                DateUtils.getLocalTimeMs(it.metadata?.creationDate, it.metadata?.creationDateOffset)
+                                DateUtils.getLocalTimeMs(it.metadata?.creationDate, it.metadata?.creationDateOffset, isVideo = it.isVideo)
                             }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
                         )
                     }
@@ -2542,7 +2542,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         return deduplicateMedia(media).filter { item ->
             com.example.data.search.DateSearchQueryHelper.matchesRootPath(item, cleanRoot) &&
                 getYearFromTimestamp(
-                    DateUtils.getLocalTimeMs(item.metadata?.creationDate, item.metadata?.creationDateOffset)
+                    DateUtils.getLocalTimeMs(item.metadata?.creationDate, item.metadata?.creationDateOffset, isVideo = item.isVideo)
                 ) == year
         }
     }
@@ -2550,7 +2550,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private fun filterExactMonth(media: List<ApiMedia>, year: Int, month: Int, cleanRoot: String): List<ApiMedia> {
         return deduplicateMedia(media).filter { item ->
             if (!com.example.data.search.DateSearchQueryHelper.matchesRootPath(item, cleanRoot)) return@filter false
-            val localMs = DateUtils.getLocalTimeMs(item.metadata?.creationDate, item.metadata?.creationDateOffset)
+            val localMs = DateUtils.getLocalTimeMs(item.metadata?.creationDate, item.metadata?.creationDateOffset, isVideo = item.isVideo)
             val packed = DateUtils.getUtcYearAndMonth(localMs)
             val y = (packed ushr 8).toInt()
             val m = (packed and 0xFFL).toInt()
@@ -2584,7 +2584,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     private fun prewarmMonthCachesForYear(year: Int, yearMedia: List<ApiMedia>, cleanRoot: String): Map<Int, List<ApiMedia>> {
         val byMonth = yearMedia.groupBy { media ->
-            val localMs = DateUtils.getLocalTimeMs(media.metadata?.creationDate, media.metadata?.creationDateOffset)
+            val localMs = DateUtils.getLocalTimeMs(media.metadata?.creationDate, media.metadata?.creationDateOffset, isVideo = media.isVideo)
             if (localMs > 0L) getMonthFromTimestamp(localMs) else 0
         }
         val monthFolders = ArrayList<ApiSubFolder>(12)
@@ -2828,7 +2828,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 // Keep cachedYearMedia consistent if loaded in RAM
                 cachedYearMedia.get(yearCacheKey(year, cleanRoot))?.let { existingYearList ->
                     val otherMonths = existingYearList.filter { item ->
-                        val localMs = DateUtils.getLocalTimeMs(item.metadata?.creationDate, item.metadata?.creationDateOffset)
+                        val localMs = DateUtils.getLocalTimeMs(item.metadata?.creationDate, item.metadata?.creationDateOffset, isVideo = item.isVideo)
                         getMonthFromTimestamp(localMs) != month
                     }
                     cachedYearMedia.put(yearCacheKey(year, cleanRoot), deduplicateMedia(monthMedia + otherMonths))
@@ -3384,7 +3384,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             val strictlyOlder = deduplicateMedia(beforeResult.media.orEmpty())
                 .filter { com.example.data.search.DateSearchQueryHelper.matchesRootPath(it, cleanRoot) }
                 .filter { media ->
-                    val localMs = DateUtils.getLocalTimeMs(media.metadata?.creationDate, media.metadata?.creationDateOffset)
+                    val localMs = DateUtils.getLocalTimeMs(media.metadata?.creationDate, media.metadata?.creationDateOffset, isVideo = media.isVideo)
                     val y = if (localMs > 0L) getYearFromTimestamp(localMs) else 0
                     y in 1 until cursorExclusive
                 }
@@ -3393,7 +3393,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 // All remaining older media arrived in 1 HTTP call (or none exist) -> persist & finish!
                 val syncedAt = System.currentTimeMillis()
                 val groupedByYear = strictlyOlder.groupBy { media ->
-                    val localMs = DateUtils.getLocalTimeMs(media.metadata?.creationDate, media.metadata?.creationDateOffset)
+                    val localMs = DateUtils.getLocalTimeMs(media.metadata?.creationDate, media.metadata?.creationDateOffset, isVideo = media.isVideo)
                     getYearFromTimestamp(localMs)
                 }
                 for ((year, items) in groupedByYear) {
@@ -3431,7 +3431,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             // so even if the user closes the app mid-discovery, those years restore instantly on the next launch.
             val provisionalBuckets = mutableListOf<com.example.data.database.DateBucketEntity>()
             strictlyOlder.groupBy { media ->
-                val localMs = DateUtils.getLocalTimeMs(media.metadata?.creationDate, media.metadata?.creationDateOffset)
+                val localMs = DateUtils.getLocalTimeMs(media.metadata?.creationDate, media.metadata?.creationDateOffset, isVideo = media.isVideo)
                 getYearFromTimestamp(localMs)
             }.forEach { (year, items) ->
                 val visible = items.filter { !isMediaProtected(it) }
@@ -3541,7 +3541,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             if (isRootDateView) {
                 val groupedByYear = uniqueMedia
                     .groupBy { media ->
-                        val localMs = DateUtils.getLocalTimeMs(media.metadata?.creationDate, media.metadata?.creationDateOffset)
+                        val localMs = DateUtils.getLocalTimeMs(media.metadata?.creationDate, media.metadata?.creationDateOffset, isVideo = media.isVideo)
                         if (localMs > 0L) getYearFromTimestamp(localMs) else 0
                     }
                     .toSortedMap(compareByDescending { it })
@@ -3573,14 +3573,14 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 val yearStr = currentPathStr.substringAfter("year:")
                 val year = yearStr.toIntOrNull() ?: 0
                 val yearMedia = uniqueMedia.filter { media ->
-                    val localMs = DateUtils.getLocalTimeMs(media.metadata?.creationDate, media.metadata?.creationDateOffset)
+                    val localMs = DateUtils.getLocalTimeMs(media.metadata?.creationDate, media.metadata?.creationDateOffset, isVideo = media.isVideo)
                     val mYear = if (localMs > 0L) getYearFromTimestamp(localMs) else 0
                     mYear == year
                 }
 
                 val groupedByMonth = yearMedia
                     .groupBy { media ->
-                        val localMs = DateUtils.getLocalTimeMs(media.metadata?.creationDate, media.metadata?.creationDateOffset)
+                        val localMs = DateUtils.getLocalTimeMs(media.metadata?.creationDate, media.metadata?.creationDateOffset, isVideo = media.isVideo)
                         if (localMs > 0L) getMonthFromTimestamp(localMs) else 0
                     }
                     .toSortedMap(compareByDescending { it })
@@ -3612,7 +3612,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 val year = currentPathStr.substringAfter("year:").substringBefore("/").toIntOrNull() ?: 0
                 val month = currentPathStr.substringAfter("month:").toIntOrNull() ?: 0
                 val monthMedia = uniqueMedia.filter { media ->
-                    val localMs = DateUtils.getLocalTimeMs(media.metadata?.creationDate, media.metadata?.creationDateOffset)
+                    val localMs = DateUtils.getLocalTimeMs(media.metadata?.creationDate, media.metadata?.creationDateOffset, isVideo = media.isVideo)
                     val mYear = if (localMs > 0L) getYearFromTimestamp(localMs) else 0
                     val mMonth = if (localMs > 0L) getMonthFromTimestamp(localMs) else 0
                     mYear == year && mMonth == month
@@ -3649,14 +3649,14 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         return if (currentPathStr.startsWith("year:") && !currentPathStr.contains("month:")) {
             val year = currentPathStr.substringAfter("year:").substringBefore("/").toIntOrNull() ?: 0
             uniqueMedia.filter { media ->
-                val localMs = DateUtils.getLocalTimeMs(media.metadata?.creationDate, media.metadata?.creationDateOffset)
+                val localMs = DateUtils.getLocalTimeMs(media.metadata?.creationDate, media.metadata?.creationDateOffset, isVideo = media.isVideo)
                 getYearFromTimestamp(localMs) == year
             }
         } else if (currentPathStr.contains("month:")) {
             val year = currentPathStr.substringAfter("year:").substringBefore("/").toIntOrNull() ?: 0
             val month = currentPathStr.substringAfter("month:").toIntOrNull() ?: 0
             uniqueMedia.filter { media ->
-                val localMs = DateUtils.getLocalTimeMs(media.metadata?.creationDate, media.metadata?.creationDateOffset)
+                val localMs = DateUtils.getLocalTimeMs(media.metadata?.creationDate, media.metadata?.creationDateOffset, isVideo = media.isVideo)
                 getYearFromTimestamp(localMs) == year && getMonthFromTimestamp(localMs) == month
             }
         } else {
@@ -3786,7 +3786,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         val dateScope = dateBucketScopeKey(cleanRoot)
                         val syncedAt = System.currentTimeMillis()
                         val byYear = freshMediaList.groupBy { media ->
-                            val localMs = DateUtils.getLocalTimeMs(media.metadata?.creationDate, media.metadata?.creationDateOffset)
+                            val localMs = DateUtils.getLocalTimeMs(media.metadata?.creationDate, media.metadata?.creationDateOffset, isVideo = media.isVideo)
                             if (localMs > 0L) getYearFromTimestamp(localMs) else 0
                         }
                         val buckets = mutableListOf<com.example.data.database.DateBucketEntity>()
@@ -5363,11 +5363,11 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         return uniqueMedia
             .filter { it.metadata?.creationDate != null }
             .filter { media ->
-                val localMs = DateUtils.getLocalTimeMs(media.metadata?.creationDate, media.metadata?.creationDateOffset)
+                val localMs = DateUtils.getLocalTimeMs(media.metadata?.creationDate, media.metadata?.creationDateOffset, isVideo = media.isVideo)
                 getYearFromTimestamp(localMs) < currentYear
             }
             .groupBy { media ->
-                val localMs = DateUtils.getLocalTimeMs(media.metadata?.creationDate, media.metadata?.creationDateOffset)
+                val localMs = DateUtils.getLocalTimeMs(media.metadata?.creationDate, media.metadata?.creationDateOffset, isVideo = media.isVideo)
                 getYearFromTimestamp(localMs)
             }.toSortedMap(compareByDescending { it })
     }

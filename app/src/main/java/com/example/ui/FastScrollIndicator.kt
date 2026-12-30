@@ -142,7 +142,8 @@ fun FastScrollIndicator(
                                 media.metadata?.creationDate,
                                 media.metadata?.creationDateOffset,
                                 "d. MMMM yyyy",
-                                unknownLabel
+                                unknownLabel,
+                                isVideo = media.isVideo
                             )
                         } else {
                             label = header

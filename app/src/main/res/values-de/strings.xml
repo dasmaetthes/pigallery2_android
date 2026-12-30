@@ -625,6 +625,11 @@
     <string name="xmp_batch_will_remove_label">Wird entfernt (%1$d)</string>
     <string name="xmp_batch_apply_to_all_cd">%1$s auf alle anwenden</string>
     <string name="xmp_batch_remove_tag_cd">%1$s entfernen</string>
+    <string name="xmp_batch_tagged_persons_count">Markierte Personen (%1$d)</string>
+    <string name="xmp_batch_partial_person_hint">Gestrichelte Personen sind nur auf einem Teil der Bilder — antippen, um sie allen als normales Tag hinzuzufügen.</string>
+    <string name="xmp_batch_add_person_as_tag_cd">%1$s als Tag zu allen hinzufügen</string>
+    <string name="xmp_video_speed_cd">Wiedergabegeschwindigkeit: %1$s</string>
+    <string name="xmp_video_muted_cd">Video stummgeschaltet</string>
     <string name="xmp_conflict_warning">Konflikt zwischen Sidecar und eingebetteten Metadaten</string>
     <string name="xmp_faces_none">Keine Gesichter erkannt</string>
     <string name="xmp_faces_summary_confirmed">%1$d Gesicht(er)</string>

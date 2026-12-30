@@ -45,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
@@ -183,6 +184,10 @@ private fun FaceReviewContent(
     val focusManager = LocalFocusManager.current
     val cookies = remember(overview, isLoading) { viewModel.getCookiesHeader() }
     val mediaReloadVersions by viewModel.mediaReloadVersions.collectAsState()
+    val spacing by viewModel.spacing.collectAsState()
+    val cornerRadius by viewModel.cornerRadius.collectAsState()
+    val spacingDp = spacing.dp
+    val cornerRadiusDp = cornerRadius.dp
     val userRole by viewModel.userRole.collectAsState()
     val isAdmin = userRole >= UserRoles.ADMIN
 
@@ -1012,6 +1017,8 @@ private fun FaceReviewContent(
                                         viewModel = viewModel,
                                         cookies = cookies,
                                         mediaReloadVersions = mediaReloadVersions,
+                                        spacingDp = spacingDp,
+                                        cornerRadiusDp = cornerRadiusDp,
                                         personSearchQuery = personSearchQuery,
                                         onPersonSearchQueryChange = { q -> updateTabState { it.copy(personSearchQuery = q) } },
                                         unknownLimit = unknownLimit,
@@ -1044,6 +1051,8 @@ private fun FaceReviewContent(
                                 viewModel = viewModel,
                                 cookies = cookies,
                                 mediaReloadVersions = mediaReloadVersions,
+                                spacingDp = spacingDp,
+                                cornerRadiusDp = cornerRadiusDp,
                                 onToggleItemSelection = { id ->
                                     updateTabState { cur ->
                                         val next = if (cur.selectedIds.contains(id)) cur.selectedIds - id else cur.selectedIds + id
@@ -1295,6 +1304,8 @@ private fun FaceReviewOverviewContent(
     viewModel: GalleryViewModel,
     cookies: String,
     mediaReloadVersions: Map<String, Long>,
+    spacingDp: Dp,
+    cornerRadiusDp: Dp,
     personSearchQuery: String,
     onPersonSearchQueryChange: (String) -> Unit,
     unknownLimit: Int,
@@ -1322,8 +1333,8 @@ private fun FaceReviewOverviewContent(
         state = overviewGridState,
         columns = GridCells.Adaptive(minSize = 152.dp),
         contentPadding = PaddingValues(16.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(spacingDp),
+        verticalArrangement = Arrangement.spacedBy(spacingDp),
         modifier = Modifier
             .fillMaxSize()
             .testTag("face_review_overview_grid")
@@ -1354,7 +1365,7 @@ private fun FaceReviewOverviewContent(
                     val sample = person.items.firstOrNull()
                     Card(
                         onClick = { onOpenPerson(person.name) },
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(cornerRadiusDp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
                         modifier = Modifier
@@ -1461,7 +1472,7 @@ private fun FaceReviewOverviewContent(
             itemsIndexed(uniqueClusters, key = { _, cluster -> "cluster_${cluster.clusterId}" }) { idx, cluster ->
                 Card(
                     onClick = { onOpenCluster(cluster.clusterId) },
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(cornerRadiusDp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
                     modifier = Modifier
@@ -1479,7 +1490,8 @@ private fun FaceReviewOverviewContent(
                             items = cluster.items.take(4),
                             viewModel = viewModel,
                             cookies = cookies,
-                            mediaReloadVersions = mediaReloadVersions
+                            mediaReloadVersions = mediaReloadVersions,
+                            cornerRadiusDp = cornerRadiusDp
                         )
                         Text(
                             text = stringResource(R.string.face_review_unknown_person_n, idx + 1),
@@ -1501,7 +1513,7 @@ private fun FaceReviewOverviewContent(
                 item(key = "unknown_singles") {
                     Card(
                         onClick = onOpenSingles,
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(cornerRadiusDp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
                         modifier = Modifier
@@ -1519,7 +1531,8 @@ private fun FaceReviewOverviewContent(
                                 items = overview.unknownSingles.take(4),
                                 viewModel = viewModel,
                                 cookies = cookies,
-                                mediaReloadVersions = mediaReloadVersions
+                                mediaReloadVersions = mediaReloadVersions,
+                                cornerRadiusDp = cornerRadiusDp
                             )
                             Text(
                                 text = stringResource(R.string.face_review_singles_title),
@@ -1570,12 +1583,13 @@ private fun FaceReviewCollage(
     items: List<XmpFaceReviewItem>,
     viewModel: GalleryViewModel,
     cookies: String,
-    mediaReloadVersions: Map<String, Long>
+    mediaReloadVersions: Map<String, Long>,
+    cornerRadiusDp: Dp
 ) {
     Box(
         modifier = Modifier
             .size(104.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(cornerRadiusDp))
             .background(MaterialTheme.colorScheme.surfaceContainerHighest)
     ) {
         if (items.size <= 1) {
@@ -1697,6 +1711,8 @@ private fun FaceReviewDetailContent(
     viewModel: GalleryViewModel,
     cookies: String,
     mediaReloadVersions: Map<String, Long>,
+    spacingDp: Dp,
+    cornerRadiusDp: Dp,
     onToggleItemSelection: (String) -> Unit,
     onSelectAll: () -> Unit,
     onClearSelection: () -> Unit,
@@ -1944,8 +1960,8 @@ private fun FaceReviewDetailContent(
             state = detailGridState,
             columns = GridCells.Adaptive(minSize = 160.dp),
             contentPadding = PaddingValues(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(spacingDp),
+            verticalArrangement = Arrangement.spacedBy(spacingDp),
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
@@ -1960,7 +1976,7 @@ private fun FaceReviewDetailContent(
 
                 Card(
                     onClick = { onToggleItemSelection(item.id) },
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(cornerRadiusDp),
                     border = BorderStroke(
                         width = if (isSelected) 2.5.dp else 1.dp,
                         color = if (isSelected) MaterialTheme.colorScheme.primary
@@ -2149,9 +2165,9 @@ private fun FaceReviewDetailContent(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 4.dp)
+                                        .padding(horizontal = 6.dp)
                                         .testTag("face_review_card_actions_${item.id}"),
-                                    horizontalArrangement = Arrangement.SpaceEvenly,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     FilledIconButton(
@@ -2215,7 +2231,7 @@ private fun FaceReviewDetailContent(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 4.dp)
+                                        .padding(horizontal = 6.dp)
                                         .testTag("face_review_card_actions_${item.id}"),
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     verticalAlignment = Alignment.CenterVertically

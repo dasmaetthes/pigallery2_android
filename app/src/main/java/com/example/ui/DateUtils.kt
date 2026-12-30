@@ -10,44 +10,71 @@ object DateUtils {
         timestamp: Long?,
         offset: String?,
         formatString: String = "dd.MM.yyyy HH:mm:ss",
-        unknownLabel: String = "Unknown"
+        unknownLabel: String = "Unknown",
+        isVideo: Boolean = false
     ): String {
         if (timestamp == null || timestamp <= 0L) return unknownLabel
         val ms = if (timestamp < 10000000000L) timestamp * 1000L else timestamp
         return try {
             val sdf = SimpleDateFormat(formatString, Locale.getDefault())
-            
-            // If offset is provided (e.g., "+02:00"), use it. Otherwise fallback to UTC to prevent shifting.
-            if (!offset.isNullOrEmpty()) {
-                sdf.timeZone = TimeZone.getTimeZone("GMT$offset")
-            } else {
-                sdf.timeZone = TimeZone.getTimeZone("UTC")
-            }
-            
+            sdf.timeZone = resolveTimeZone(offset, isVideo)
             sdf.format(Date(ms))
         } catch (e: Exception) {
             unknownLabel
         }
     }
 
-    fun getLocalTimeMs(timestamp: Long?, offset: String?): Long {
+    fun getLocalTimeMs(
+        timestamp: Long?,
+        offset: String?,
+        isVideo: Boolean = false
+    ): Long {
         if (timestamp == null || timestamp <= 0L) return 0L
         val ms = if (timestamp < 10000000000L) timestamp * 1000L else timestamp
-        if (offset.isNullOrEmpty()) return ms
+        val trimmed = offset?.trim()
+        if (!trimmed.isNullOrEmpty()) {
+            val parsedOffsetMs = parseOffsetMs(trimmed)
+            return if (parsedOffsetMs != null) ms + parsedOffsetMs else ms
+        }
+        // MP4/MOV mvhd creation_time is stored strictly in UTC without an offset tag;
+        // adjust using the device timezone offset valid at the recording instant (DST-aware).
+        return if (isVideo) {
+            ms + TimeZone.getDefault().getOffset(ms)
+        } else {
+            ms
+        }
+    }
 
-        try {
+    private fun resolveTimeZone(offset: String?, isVideo: Boolean): TimeZone {
+        val trimmed = offset?.trim()
+        if (!trimmed.isNullOrEmpty()) {
+            return if (trimmed.equals("Z", ignoreCase = true)) {
+                TimeZone.getTimeZone("UTC")
+            } else {
+                TimeZone.getTimeZone("GMT$trimmed")
+            }
+        }
+        // MP4/MOV mvhd creation_time is always UTC without an explicit offset tag.
+        // Photos without an offset store wall-clock local time as UTC epoch, so keep UTC.
+        return if (isVideo) TimeZone.getDefault() else TimeZone.getTimeZone("UTC")
+    }
+
+    private fun parseOffsetMs(offset: String): Long? {
+        if (offset.equals("Z", ignoreCase = true)) return 0L
+        return try {
             if (offset.length >= 5 && (offset.startsWith("+") || offset.startsWith("-"))) {
                 val parts = offset.substring(1).split(":")
                 val hours = Math.abs(parts[0].toInt())
                 val minutes = if (parts.size > 1) parts[1].toInt() else 0
                 val totalOffsetMinutes = hours * 60 + minutes
                 val sign = if (offset.startsWith("-")) -1 else 1
-                return ms + (sign * totalOffsetMinutes * 60 * 1000L)
+                sign * totalOffsetMinutes * 60 * 1000L
+            } else {
+                null
             }
-        } catch (e: Exception) {
-            // Ignore format errors and fallback to base ms
+        } catch (_: Exception) {
+            null
         }
-        return ms
     }
 
     /**
@@ -96,7 +123,11 @@ object DateUtils {
         val reusableDate = Date()
         val grouped = LinkedHashMap<String, MutableList<com.example.data.ApiMedia>>()
         for (media in mediaList) {
-            val localMs = getLocalTimeMs(media.metadata?.creationDate, media.metadata?.creationDateOffset)
+            val localMs = getLocalTimeMs(
+                media.metadata?.creationDate,
+                media.metadata?.creationDateOffset,
+                isVideo = media.isVideo
+            )
             val key = if (localMs > 0L) {
                 reusableDate.time = localMs
                 try {

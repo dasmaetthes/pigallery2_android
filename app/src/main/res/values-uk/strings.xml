@@ -625,6 +625,11 @@
     <string name="xmp_batch_will_remove_label">Буде видалено (%1$d)</string>
     <string name="xmp_batch_apply_to_all_cd">Застосувати %1$s до всіх</string>
     <string name="xmp_batch_remove_tag_cd">Видалити %1$s</string>
+    <string name="xmp_batch_tagged_persons_count">Позначені особи (%1$d)</string>
+    <string name="xmp_batch_partial_person_hint">Пунктирні особи є лише на частині фото — торкніться, щоб додати як звичайний тег до всіх.</string>
+    <string name="xmp_batch_add_person_as_tag_cd">Додати %1$s як тег до всіх</string>
+    <string name="xmp_video_speed_cd">Швидкість відтворення: %1$s</string>
+    <string name="xmp_video_muted_cd">Відео без звуку</string>
     <string name="xmp_conflict_warning">Виявлено розбіжність між sidecar та вбудованими метаданими</string>
     <string name="xmp_faces_none">Облич не виявлено</string>
     <string name="xmp_faces_summary_confirmed">%1$d облич(чя)</string>

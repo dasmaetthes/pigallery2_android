@@ -13,7 +13,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material3.*
@@ -53,6 +55,14 @@ private data class BatchTagEntry(
     val totalCount: Int,
     val isPartial: Boolean,
     val isNewlyAdded: Boolean
+)
+
+private data class BatchPersonEntry(
+    val name: String,
+    val presentCount: Int,
+    val totalCount: Int,
+    val isPartial: Boolean,
+    val isAddedAsTag: Boolean
 )
 
 /**
@@ -161,6 +171,41 @@ fun BatchXmpMetadataEditorDialog(
 
     val commonActiveTags = remember(batchTagEntries) {
         batchTagEntries.filterNot { it.isPartial }.map { it.tag }
+    }
+
+    val personCounts = remember(selectedItems) {
+        val counts = linkedMapOf<String, Pair<String, Int>>()
+        selectedItems.forEach { item ->
+            item.metadata?.faces.orEmpty()
+                .mapNotNull { it.name?.trim()?.takeIf { n -> n.isNotEmpty() } }
+                .distinctBy { it.lowercase() }
+                .forEach { personName ->
+                    val key = personName.lowercase()
+                    val prev = counts[key]
+                    if (prev == null) {
+                        counts[key] = personName to 1
+                    } else {
+                        counts[key] = prev.first to (prev.second + 1)
+                    }
+                }
+        }
+        counts
+    }
+
+    val batchPersonEntries = remember(personCounts, totalSelected, addedLower, tagCounts, removedLower) {
+        personCounts.map { (key, pair) ->
+            val (displayName, count) = pair
+            val isPartial = totalSelected > 1 && count < totalSelected
+            val isAddedAsTag = !removedLower.contains(key) &&
+                (addedLower.contains(key) || (totalSelected > 0 && (tagCounts[key]?.second ?: 0) >= totalSelected))
+            BatchPersonEntry(
+                name = displayName,
+                presentCount = count,
+                totalCount = totalSelected,
+                isPartial = isPartial,
+                isAddedAsTag = isAddedAsTag
+            )
+        }.sortedWith(compareBy<BatchPersonEntry> { it.isPartial }.thenBy { it.name.lowercase() })
     }
 
     val lastFive = remember(lastFivePref, taxonomy.lastFive) {
@@ -422,97 +467,87 @@ fun BatchXmpMetadataEditorDialog(
                                         shape = RoundedCornerShape(10.dp),
                                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                         modifier = Modifier
-                                            .width(92.dp)
+                                            .size(84.dp)
                                             .testTag("batch_xmp_thumb_${media.name}")
                                     ) {
-                                        Column {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(82.dp)
-                                                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                                            ) {
-                                                AsyncImage(
-                                                    model = req,
-                                                    contentDescription = media.name,
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize()
-                                                )
-                                                if (media.isVideo) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                                        ) {
+                                            AsyncImage(
+                                                model = req,
+                                                contentDescription = media.name,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                            if (media.isVideo) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomStart)
+                                                        .padding(4.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color.Black.copy(alpha = 0.65f))
+                                                        .padding(3.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.PlayArrow,
+                                                        contentDescription = null,
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(12.dp)
+                                                    )
+                                                }
+                                            }
+                                            if (selectedItems.size > 1 && !isSaving) {
+                                                IconButton(
+                                                    onClick = {
+                                                        val targetPath = viewModel.getXmpRelativePath(media)
+                                                        val remaining = selectedItems.filterNot {
+                                                            viewModel.getXmpRelativePath(it) == targetPath
+                                                        }
+                                                        selectedItems = remaining
+                                                        val remainingSize = remaining.size
+                                                        val remainingCounts = HashMap<String, Int>()
+                                                        remaining.forEach { remItem ->
+                                                            remItem.metadata?.keywords.orEmpty()
+                                                                .map { it.trim() }
+                                                                .filter { it.isNotEmpty() }
+                                                                .distinctBy { it.lowercase() }
+                                                                .forEach { t ->
+                                                                    val key = t.lowercase()
+                                                                    remainingCounts[key] = (remainingCounts[key] ?: 0) + 1
+                                                                }
+                                                        }
+                                                        addTags = addTags.filter { tag ->
+                                                            (remainingCounts[tag.lowercase()] ?: 0) < remainingSize
+                                                        }
+                                                        removeTags = removeTags.filter { tag ->
+                                                            (remainingCounts[tag.lowercase()] ?: 0) > 0
+                                                        }
+                                                    },
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .testTag("batch_xmp_remove_${media.name}")
+                                                ) {
                                                     Box(
                                                         modifier = Modifier
-                                                            .align(Alignment.BottomStart)
-                                                            .padding(4.dp)
+                                                            .size(22.dp)
                                                             .clip(CircleShape)
-                                                            .background(Color.Black.copy(alpha = 0.65f))
-                                                            .padding(3.dp)
+                                                            .background(Color.Black.copy(alpha = 0.68f)),
+                                                        contentAlignment = Alignment.Center
                                                     ) {
                                                         Icon(
-                                                            imageVector = Icons.Default.PlayArrow,
-                                                            contentDescription = null,
+                                                            imageVector = Icons.Default.Close,
+                                                            contentDescription = stringResource(
+                                                                R.string.xmp_batch_remove_item_cd,
+                                                                media.name
+                                                            ),
                                                             tint = Color.White,
-                                                            modifier = Modifier.size(12.dp)
+                                                            modifier = Modifier.size(14.dp)
                                                         )
                                                     }
                                                 }
-                                                if (selectedItems.size > 1 && !isSaving) {
-                                                    IconButton(
-                                                        onClick = {
-                                                            val targetPath = viewModel.getXmpRelativePath(media)
-                                                            val remaining = selectedItems.filterNot {
-                                                                viewModel.getXmpRelativePath(it) == targetPath
-                                                            }
-                                                            selectedItems = remaining
-                                                            val remainingSize = remaining.size
-                                                            val remainingCounts = HashMap<String, Int>()
-                                                            remaining.forEach { remItem ->
-                                                                remItem.metadata?.keywords.orEmpty()
-                                                                    .map { it.trim() }
-                                                                    .filter { it.isNotEmpty() }
-                                                                    .distinctBy { it.lowercase() }
-                                                                    .forEach { t ->
-                                                                        val key = t.lowercase()
-                                                                        remainingCounts[key] = (remainingCounts[key] ?: 0) + 1
-                                                                    }
-                                                            }
-                                                            addTags = addTags.filter { tag ->
-                                                                (remainingCounts[tag.lowercase()] ?: 0) < remainingSize
-                                                            }
-                                                            removeTags = removeTags.filter { tag ->
-                                                                (remainingCounts[tag.lowercase()] ?: 0) > 0
-                                                            }
-                                                        },
-                                                        modifier = Modifier
-                                                            .align(Alignment.TopEnd)
-                                                            .testTag("batch_xmp_remove_${media.name}")
-                                                    ) {
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .size(22.dp)
-                                                                .clip(CircleShape)
-                                                                .background(Color.Black.copy(alpha = 0.68f)),
-                                                            contentAlignment = Alignment.Center
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = Icons.Default.Close,
-                                                                contentDescription = stringResource(
-                                                                    R.string.xmp_batch_remove_item_cd,
-                                                                    media.name
-                                                                ),
-                                                                tint = Color.White,
-                                                                modifier = Modifier.size(14.dp)
-                                                            )
-                                                        }
-                                                    }
-                                                }
                                             }
-                                            Text(
-                                                text = media.name,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
-                                            )
                                         }
                                     }
                                 }
@@ -593,6 +628,32 @@ fun BatchXmpMetadataEditorDialog(
                                 showClearButton = ratingMode != BatchRatingMode.CLEAR,
                                 forceShowClearButton = ratingMode == BatchRatingMode.KEEP
                             )
+                        }
+
+                        // Tagged persons section (from face metadata; partial persons can be added as a normal tag to all)
+                        if (batchPersonEntries.isNotEmpty()) {
+                            Column {
+                                Text(
+                                    text = stringResource(R.string.xmp_batch_tagged_persons_count, batchPersonEntries.size),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                BatchPersonPillsFlow(
+                                    entries = batchPersonEntries,
+                                    enabled = !isSaving,
+                                    onAddPersonAsTag = { addToAddTags(it) }
+                                )
+                                if (batchPersonEntries.any { it.isPartial && !it.isAddedAsTag }) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.xmp_batch_partial_person_hint),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.testTag("batch_xmp_partial_person_hint")
+                                    )
+                                }
+                            }
                         }
 
                         // Unified Assigned tags section (solid blue = all images, dashed amber = partial images)
@@ -911,3 +972,134 @@ private fun BatchTagPillsFlow(
         }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BatchPersonPillsFlow(
+    entries: List<BatchPersonEntry>,
+    enabled: Boolean,
+    onAddPersonAsTag: (String) -> Unit
+) {
+    val partialDashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(10f, 6f), 0f) }
+    FlowRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("batch_xmp_tagged_persons_flow"),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        entries.forEach { entry ->
+            if (!entry.isPartial) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f)),
+                    modifier = Modifier.testTag("batch_person_common_${entry.name}")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Person,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = entry.name,
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            } else if (entry.isAddedAsTag) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)),
+                    modifier = Modifier.testTag("batch_person_added_${entry.name}")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "${entry.name} (${entry.presentCount}/${entry.totalCount})",
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            } else {
+                val borderColor = XmpSuggestionAmberColor
+                val fillColor = XmpSuggestionAmberColor.copy(alpha = 0.14f)
+                val addCd = stringResource(R.string.xmp_batch_add_person_as_tag_cd, entry.name)
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .defaultMinSize(minHeight = 36.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(fillColor)
+                        .drawBehind {
+                            val strokePx = 1.5.dp.toPx()
+                            val inset = strokePx / 2f
+                            val r = size.height / 2f
+                            drawRoundRect(
+                                color = borderColor,
+                                topLeft = androidx.compose.ui.geometry.Offset(inset, inset),
+                                size = androidx.compose.ui.geometry.Size(
+                                    (size.width - strokePx).coerceAtLeast(0f),
+                                    (size.height - strokePx).coerceAtLeast(0f)
+                                ),
+                                cornerRadius = CornerRadius(r, r),
+                                style = Stroke(
+                                    width = strokePx,
+                                    pathEffect = partialDashEffect
+                                )
+                            )
+                        }
+                        .clickable(
+                            enabled = enabled,
+                            role = Role.Button,
+                            onClickLabel = addCd,
+                            onClick = { onAddPersonAsTag(entry.name) }
+                        )
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                        .testTag("batch_person_partial_${entry.name}")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Person,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "${entry.name} (${entry.presentCount}/${entry.totalCount})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

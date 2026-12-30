@@ -1,5 +1,6 @@
 package com.example.ui
 
+import android.view.ViewGroup
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Spring
@@ -20,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -43,6 +45,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -52,7 +56,23 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.R
 import com.example.data.*
 import com.example.ui.theme.ActionAcceptGreen
@@ -63,6 +83,8 @@ import com.example.ui.theme.actionRejectContainerColor
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -745,11 +767,16 @@ fun XmpMetadataEditorDialog(
                                 val placeholderCacheKey = remember(relativePath, isZoomedIn) {
                                     if (isZoomedIn) "xmp_preview_${relativePath}_thumb" else null
                                 }
+                                val videoUrl = remember(activeMedia.id, activeMedia.parentPath, activeMedia.name, isVideo) {
+                                    if (isVideo) viewModel.getOriginalMediaUrl(activeMedia) else ""
+                                }
                                 val previewPane: @Composable (Modifier) -> Unit = { mod ->
                                     XmpPhotoPreviewPane(
                                         previewUrl = previewUrl,
                                         previewCacheKey = previewCacheKey,
                                         placeholderCacheKey = placeholderCacheKey,
+                                        videoUrl = videoUrl,
+                                        httpClient = viewModel.api.client,
                                         reloadVersion = reloadVersion,
                                         isCompactLayout = !isWide,
                                         cookies = cookies,
@@ -1060,6 +1087,8 @@ private fun XmpPhotoPreviewPane(
     previewUrl: String,
     previewCacheKey: String,
     placeholderCacheKey: String?,
+    videoUrl: String = "",
+    httpClient: OkHttpClient? = null,
     reloadVersion: Long,
     isCompactLayout: Boolean,
     cookies: String,
@@ -1227,6 +1256,19 @@ private fun XmpPhotoPreviewPane(
                         .clipToBounds()
                         .onSizeChanged { containerSize = it }
                 ) {
+                    if (isVideo && videoUrl.isNotBlank() && httpClient != null) {
+                        XmpMutedVideoPreview(
+                            videoUrl = videoUrl,
+                            cookies = cookies,
+                            httpClient = httpClient,
+                            thumbnailRequest = request,
+                            mediaName = mediaName,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(if (isCompactLayout) 248.dp else 300.dp)
+                                .testTag("xmp_photo_preview_surface")
+                        )
+                    } else {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -1649,6 +1691,7 @@ private fun XmpPhotoPreviewPane(
                                 )
                             }
                         }
+                    }
                     }
 
                     // Zoom controls overlay (sibling above gesture surface so taps never contend with drag/tap detectors)
@@ -2123,3 +2166,197 @@ private fun XmpFacePersonPill(
     }
 }
 
+private val XmpVideoSpeedSteps = listOf(1f, 2f, 4f)
+
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable
+private fun XmpMutedVideoPreview(
+    videoUrl: String,
+    cookies: String,
+    httpClient: OkHttpClient,
+    thumbnailRequest: ImageRequest,
+    mediaName: String,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var speedIndex by remember(videoUrl) { mutableIntStateOf(0) }
+    val playbackSpeed = XmpVideoSpeedSteps[speedIndex]
+    val speedLabel = remember(playbackSpeed) {
+        "${playbackSpeed.toInt()}x"
+    }
+    var hasFirstFrame by remember(videoUrl) { mutableStateOf(false) }
+    var hasError by remember(videoUrl) { mutableStateOf(false) }
+
+    val exoPlayer = remember(videoUrl, cookies, httpClient) {
+        runCatching {
+            val loadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    /* minBufferMs = */ 5_000,
+                    /* maxBufferMs = */ 20_000,
+                    /* bufferForPlaybackMs = */ 500,
+                    /* bufferForPlaybackAfterRebufferMs = */ 1_500
+                )
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .setBackBuffer(5_000, true)
+                .build()
+
+            val videoCallFactory = httpClient.newBuilder()
+                .cache(null)
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
+                .build()
+
+            val dataSourceFactory = OkHttpDataSource.Factory(videoCallFactory).apply {
+                if (cookies.isNotEmpty()) {
+                    setDefaultRequestProperties(mapOf("Cookie" to cookies))
+                }
+            }
+
+            val mediaSource = ProgressiveMediaSource.Factory(dataSourceFactory)
+                .createMediaSource(MediaItem.fromUri(videoUrl))
+
+            ExoPlayer.Builder(context)
+                .setLoadControl(loadControl)
+                .build()
+                .apply {
+                    volume = 0f
+                    repeatMode = Player.REPEAT_MODE_ALL
+                    playbackParameters = PlaybackParameters(XmpVideoSpeedSteps[0])
+                    setMediaSource(mediaSource)
+                    prepare()
+                    playWhenReady = true
+                }
+        }.getOrNull()
+    }
+    val showErrorFallback = hasError || exoPlayer == null
+
+    LaunchedEffect(exoPlayer, playbackSpeed) {
+        exoPlayer?.playbackParameters = PlaybackParameters(playbackSpeed)
+    }
+
+    DisposableEffect(exoPlayer, lifecycleOwner) {
+        val player = exoPlayer
+        if (player == null) {
+            return@DisposableEffect onDispose {}
+        }
+        val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                hasFirstFrame = true
+                hasError = false
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying && !hasError) {
+                    hasFirstFrame = true
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                hasError = true
+            }
+        }
+        player.addListener(listener)
+
+        val lifecycleObserver = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> player.pause()
+                Lifecycle.Event.ON_START -> {
+                    if (!hasError) {
+                        player.playWhenReady = true
+                        player.play()
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+            player.removeListener(listener)
+            player.stop()
+            player.release()
+        }
+    }
+
+    Box(
+        modifier = modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest),
+        contentAlignment = Alignment.Center
+    ) {
+        if (exoPlayer != null && !hasError) {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        useController = false
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+                        setBackgroundColor(android.graphics.Color.BLACK)
+                        player = exoPlayer
+                    }
+                },
+                update = { view ->
+                    if (view.player !== exoPlayer) {
+                        view.player = exoPlayer
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        if (!hasFirstFrame || showErrorFallback) {
+            AsyncImage(
+                model = thumbnailRequest,
+                contentDescription = mediaName,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        val speedCd = stringResource(R.string.xmp_video_speed_cd, speedLabel)
+        Surface(
+            color = Color.Black.copy(alpha = 0.68f),
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(start = 8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.VolumeOff,
+                    contentDescription = stringResource(R.string.xmp_video_muted_cd),
+                    tint = Color.White,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(role = Role.Button) {
+                            speedIndex = (speedIndex + 1) % XmpVideoSpeedSteps.size
+                        }
+                        .semantics { contentDescription = speedCd }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .testTag("xmp_video_speed_button")
+                ) {
+                    Text(
+                        text = speedLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White
+                    )
+                }
+            }
+        }
+    }
+}

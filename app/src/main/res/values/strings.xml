@@ -625,6 +625,11 @@
     <string name="xmp_batch_will_remove_label">Will remove (%1$d)</string>
     <string name="xmp_batch_apply_to_all_cd">Apply %1$s to all selected</string>
     <string name="xmp_batch_remove_tag_cd">Remove %1$s from selected</string>
+    <string name="xmp_batch_tagged_persons_count">Tagged persons (%1$d)</string>
+    <string name="xmp_batch_partial_person_hint">Dashed persons appear on only some images — tap to add as a normal tag to all.</string>
+    <string name="xmp_batch_add_person_as_tag_cd">Add %1$s as tag to all selected</string>
+    <string name="xmp_video_speed_cd">Playback speed: %1$s</string>
+    <string name="xmp_video_muted_cd">Video muted</string>
     <string name="xmp_conflict_warning">Sidecar and embedded metadata differ</string>
     <string name="xmp_faces_none">No faces detected</string>
     <string name="xmp_faces_summary_confirmed">%1$d face(s)</string>
