@@ -450,7 +450,7 @@ fun MediaViewerDialog(
     var showMetadata by remember { mutableStateOf(false) }
     var showBars by remember { mutableStateOf(true) }
     var showFaceRegions by remember { mutableStateOf(false) }
-    var isVideoPlaying by remember(currentMedia) { mutableStateOf(true) }
+    var isVideoPlaying by remember(currentMedia) { mutableStateOf(!showXmpMetadataEditor) }
     var isVideoMuted by remember(currentMedia) { mutableStateOf(false) }
     var isLivePhotoPlaying by remember(currentMedia) { mutableStateOf(false) }
     var videoCurrentPosition by remember(currentMedia) { mutableIntStateOf(0) }
@@ -538,11 +538,22 @@ fun MediaViewerDialog(
         activeVideoPlayer?.setMuted(isVideoMuted)
     }
 
-    LaunchedEffect(isVideoPlaying, activeVideoPlayer, pagerState.currentPage, pagerState.isScrollInProgress) {
+    LaunchedEffect(showXmpMetadataEditor) {
+        if (showXmpMetadataEditor) {
+            isVideoPlaying = false
+            isLivePhotoPlaying = false
+            preparedVideoPlayers.values.forEach { player ->
+                runCatching { player.pause() }
+            }
+        }
+    }
+
+    LaunchedEffect(isVideoPlaying, activeVideoPlayer, pagerState.currentPage, pagerState.isScrollInProgress, showXmpMetadataEditor) {
         val player = activeVideoPlayer
         if (player != null) {
             player.setMuted(isVideoMuted)
-            if (isVideoPlaying && !pagerState.isScrollInProgress) {
+            val shouldPlay = isVideoPlaying && !pagerState.isScrollInProgress && !showXmpMetadataEditor
+            if (shouldPlay) {
                 if (player.duration > 0 && player.currentPosition >= player.duration - 500) {
                     player.seekTo(0)
                 }
@@ -554,7 +565,7 @@ fun MediaViewerDialog(
                     player.pause()
                 }
             }
-            while (isVideoPlaying && !pagerState.isScrollInProgress) {
+            while (isVideoPlaying && !pagerState.isScrollInProgress && !showXmpMetadataEditor) {
                 if (!isDraggingVideoSlider) {
                     videoCurrentPosition = player.currentPosition.toInt()
                     val dur = player.duration.toInt()
@@ -1001,10 +1012,18 @@ fun MediaViewerDialog(
                             rotation = pageRotation,
                             showFaceRegions = showFaceRegions,
                             isCurrentPage = (page == pagerState.currentPage),
-                            isVideoPlaying = if (page == pagerState.currentPage && !pagerState.isScrollInProgress) isVideoPlaying else false,
-                            onVideoPlayingChange = { if (page == pagerState.currentPage) isVideoPlaying = it },
-                            isLivePhotoPlaying = if (page == pagerState.currentPage && !pagerState.isScrollInProgress) isLivePhotoPlaying else false,
-                            onLivePhotoPlayingChange = { if (page == pagerState.currentPage) isLivePhotoPlaying = it },
+                            isVideoPlaying = if (page == pagerState.currentPage && !pagerState.isScrollInProgress && !showXmpMetadataEditor) isVideoPlaying else false,
+                            onVideoPlayingChange = { nextPlaying ->
+                                if (page == pagerState.currentPage) {
+                                    isVideoPlaying = if (showXmpMetadataEditor) false else nextPlaying
+                                }
+                            },
+                            isLivePhotoPlaying = if (page == pagerState.currentPage && !pagerState.isScrollInProgress && !showXmpMetadataEditor) isLivePhotoPlaying else false,
+                            onLivePhotoPlayingChange = { nextPlaying ->
+                                if (page == pagerState.currentPage) {
+                                    isLivePhotoPlaying = if (showXmpMetadataEditor) false else nextPlaying
+                                }
+                            },
                             onVideoCompletion = { videoCompletionTrigger = System.currentTimeMillis() },
                             onToggleBars = {
                                 showBars = !showBars
@@ -1702,6 +1721,11 @@ fun MediaViewerDialog(
                 currentIndex = pagerState.currentPage,
                 onNavigateToIndex = { targetIndex ->
                     if (targetIndex in mediaList.indices) {
+                        isVideoPlaying = false
+                        isLivePhotoPlaying = false
+                        preparedVideoPlayers.values.forEach { player ->
+                            runCatching { player.pause() }
+                        }
                         coroutineScope.launch {
                             pagerState.scrollToPage(targetIndex)
                         }
@@ -2271,10 +2295,15 @@ fun MediaViewerItem(
 
             LaunchedEffect(exoPlayer, isCurrentPage, isVideoPlaying) {
                 if (isCurrentPage) {
-                    if (exoPlayer.playbackState == Player.STATE_IDLE) {
-                        exoPlayer.prepare()
+                    if (isVideoPlaying) {
+                        if (exoPlayer.playbackState == Player.STATE_IDLE) {
+                            exoPlayer.prepare()
+                        }
+                        exoPlayer.playWhenReady = true
+                    } else {
+                        exoPlayer.playWhenReady = false
+                        exoPlayer.pause()
                     }
-                    exoPlayer.playWhenReady = isVideoPlaying
                 } else {
                     exoPlayer.playWhenReady = false
                     exoPlayer.pause()

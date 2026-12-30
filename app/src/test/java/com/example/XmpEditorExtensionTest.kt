@@ -12,6 +12,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -2957,4 +2958,88 @@ class XmpEditorExtensionTest {
         composeRule.waitForIdle()
         assertTrue("Discard on batch close warning must dismiss dialog", dismissed)
     }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp")
+    fun `xmp metadata editor renders video preview and cycles speed 1x 2x 4x`() {
+        prefs.serverUrl = "https://gallery.example.org"
+        prefs.xmpEditorBasePath = "/pgapi/extension"
+        prefs.csrfToken = "test-csrf-token"
+        prefs.cookies = "pigallery2-session=abc"
+        prefs.xmpEditorExtensionChecked = true
+        prefs.xmpEditorExtensionInstalled = true
+        prefs.xmpEditorCanEdit = true
+
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        vm.api.client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val path = chain.request().url.encodedPath
+                val body = when {
+                    path == "/pgapi/extension/xmp/photo/Trip/clip.mp4" -> """
+                        {
+                          "error": null,
+                          "result": {
+                            "relativePath": "Trip/clip.mp4",
+                            "delimiter": "|",
+                            "tags": ["VideoTag"],
+                            "folderTags": [],
+                            "rating": 0,
+                            "faces": {"enabled": false, "regions": [], "suggestions": []}
+                          }
+                        }
+                    """.trimIndent()
+                    path.endsWith("/xmp/taxonomy") -> """{"error":null,"result":{"delimiter":"|","allTags":[],"lastFive":[],"counts":{}}}"""
+                    path.endsWith("/xmp/people") -> """{"error":null,"result":{"people":[]}}"""
+                    else -> """{"error":null,"result":{}}"""
+                }
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val videoMedia = ApiMedia(
+            id = 99,
+            name = "clip.mp4",
+            parentPath = "Trip",
+            metadata = ApiMediaMetadata(
+                size = com.example.data.ApiSize(1920, 1080),
+                duration = 6000.0
+            )
+        )
+
+        composeRule.setContent {
+            androidx.compose.material3.MaterialTheme {
+                com.example.ui.XmpMetadataEditorDialog(
+                    media = videoMedia,
+                    viewModel = vm,
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            runCatching {
+                composeRule.onNodeWithTag("xmp_photo_preview_surface").assertIsDisplayed()
+                composeRule.onNodeWithTag("xmp_video_speed_button").assertIsDisplayed()
+                true
+            }.getOrDefault(false)
+        }
+
+        composeRule.onNodeWithTag("xmp_video_speed_button").assertTextContains("1x")
+        composeRule.onNodeWithTag("xmp_video_speed_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("xmp_video_speed_button").assertTextContains("2x")
+        composeRule.onNodeWithTag("xmp_video_speed_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("xmp_video_speed_button").assertTextContains("4x")
+        composeRule.onNodeWithTag("xmp_video_speed_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("xmp_video_speed_button").assertTextContains("1x")
+    }
 }
+

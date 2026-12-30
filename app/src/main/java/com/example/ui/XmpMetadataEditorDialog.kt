@@ -1,5 +1,7 @@
 package com.example.ui
 
+import android.util.Log
+import android.view.LayoutInflater
 import android.view.ViewGroup
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -60,6 +62,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
@@ -748,7 +751,7 @@ fun XmpMetadataEditorDialog(
                             val widePreviewScrollState = rememberScrollState()
                             val wideEditScrollState = rememberScrollState()
                             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                                val isWide = maxWidth >= 680.dp && !isVideo
+                                val isWide = maxWidth >= 680.dp
                                 val isZoomedIn = zoomScale > 1.05f
                                 val thumbUrl = remember(relativePath) {
                                     viewModel.getXmpPreviewUrl(relativePath).ifBlank { viewModel.getThumbnailUrl(activeMedia) }
@@ -1018,17 +1021,7 @@ fun XmpMetadataEditorDialog(
                                             .padding(horizontal = 12.dp, vertical = 10.dp),
                                         verticalArrangement = Arrangement.spacedBy(14.dp)
                                     ) {
-                                        if (!isVideo) {
-                                            previewPane(Modifier.fillMaxWidth())
-                                        } else {
-                                            Text(
-                                                text = activeMedia.name,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
+                                        previewPane(Modifier.fillMaxWidth())
                                         editPane(Modifier.fillMaxWidth())
                                     }
                                 }
@@ -2214,6 +2207,7 @@ private fun XmpMutedVideoPreview(
             }
 
             val mediaSource = ProgressiveMediaSource.Factory(dataSourceFactory)
+                .setContinueLoadingCheckIntervalBytes(256 * 1024)
                 .createMediaSource(MediaItem.fromUri(videoUrl))
 
             ExoPlayer.Builder(context)
@@ -2222,11 +2216,17 @@ private fun XmpMutedVideoPreview(
                 .apply {
                     volume = 0f
                     repeatMode = Player.REPEAT_MODE_ALL
+                    // Disable audio decoding so muted 2x/4x preview stays smooth without audio focus contention
+                    trackSelectionParameters = trackSelectionParameters.buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                        .build()
                     playbackParameters = PlaybackParameters(XmpVideoSpeedSteps[0])
                     setMediaSource(mediaSource)
                     prepare()
                     playWhenReady = true
                 }
+        }.onFailure { err ->
+            Log.e("XmpVideoPreview", "Failed to initialize video preview for $mediaName", err)
         }.getOrNull()
     }
     val showErrorFallback = hasError || exoPlayer == null
@@ -2253,6 +2253,7 @@ private fun XmpMutedVideoPreview(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                Log.e("XmpVideoPreview", "Video preview error for $mediaName: ${error.errorCodeName}", error)
                 hasError = true
             }
         }
@@ -2287,7 +2288,9 @@ private fun XmpMutedVideoPreview(
         if (exoPlayer != null && !hasError) {
             AndroidView(
                 factory = { ctx ->
-                    PlayerView(ctx).apply {
+                    val view = LayoutInflater.from(ctx)
+                        .inflate(R.layout.xmp_video_player_view, null, false) as PlayerView
+                    view.apply {
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
@@ -2303,6 +2306,9 @@ private fun XmpMutedVideoPreview(
                     if (view.player !== exoPlayer) {
                         view.player = exoPlayer
                     }
+                },
+                onRelease = { view ->
+                    view.player = null
                 },
                 modifier = Modifier.fillMaxSize()
             )
