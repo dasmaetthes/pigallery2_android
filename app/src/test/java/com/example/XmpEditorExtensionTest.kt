@@ -1853,7 +1853,7 @@ class XmpEditorExtensionTest {
 
         try {
             composeRule.waitUntil(timeoutMillis = 5_000) {
-                onSavedCalled.get() && onDismissCalled.get() && galleryDirRequests.isNotEmpty()
+                onSavedCalled.get() && galleryDirRequests.isNotEmpty()
             }
         } catch (t: Throwable) {
             throw AssertionError(
@@ -1863,6 +1863,9 @@ class XmpEditorExtensionTest {
                 t
             )
         }
+        composeRule.waitForIdle()
+        assertFalse("Editor must stay open after save so user can swipe to next image directly", onDismissCalled.get())
+        composeRule.onNodeWithTag("xmp_editor_save_button").assertIsDisplayed().assertIsEnabled()
 
         val postBody = capturedSaveBody.get()
         assertTrue("Save POST must include pending typed tag GoldenHour (body=$postBody)", postBody.contains("GoldenHour"))
@@ -1890,6 +1893,12 @@ class XmpEditorExtensionTest {
             "Directory DB refresh must bypass HTTP cache",
             dirReq.cacheControl.noCache
         )
+
+        // Closing after save must dismiss immediately without an unsaved-changes dialog
+        composeRule.onNodeWithTag("xmp_editor_close_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("xmp_unsaved_dialog").assertDoesNotExist()
+        assertTrue("Close button must dismiss editor cleanly after save", onDismissCalled.get())
     }
 
     @Test

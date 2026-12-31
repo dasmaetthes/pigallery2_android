@@ -414,12 +414,24 @@ fun XmpMetadataEditorDialog(
             )
             isSaving = false
             result.onSuccess {
+                val savedRegions = if (effectiveRegionsModified) {
+                    effectiveRegions.map { it.copy(unsaved = false) }
+                } else {
+                    regions.map { it.copy(unsaved = false) }
+                }
+                initialTags = effectiveTags
+                currentTags = effectiveTags
+                newlyAddedTags = emptySet()
+                initialRating = rating
+                initialRegions = savedRegions
+                regions = savedRegions
+                dismissedSuggestionIds = emptySet()
+                isAddFaceMode = false
                 val successMsg = context.getString(R.string.xmp_saved_success)
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
                     Toast.makeText(context, successMsg, Toast.LENGTH_SHORT).show()
                 }
                 onSaved()
-                onDismiss()
             }.onFailure { err ->
                 saveError = err.localizedMessage ?: err.message ?: "Save failed"
             }
@@ -775,6 +787,7 @@ fun XmpMetadataEditorDialog(
                                 }
                                 val previewPane: @Composable (Modifier) -> Unit = { mod ->
                                     XmpPhotoPreviewPane(
+                                        photoKey = relativePath,
                                         previewUrl = previewUrl,
                                         previewCacheKey = previewCacheKey,
                                         placeholderCacheKey = placeholderCacheKey,
@@ -807,8 +820,6 @@ fun XmpMetadataEditorDialog(
                                             isAddFaceMode = !isAddFaceMode
                                             if (isAddFaceMode) {
                                                 showFaceBoxes = true
-                                                zoomScale = 1f
-                                                panOffset = Offset.Zero
                                             }
                                         },
                                         onRescanFaces = {
@@ -1077,6 +1088,7 @@ fun XmpMetadataEditorDialog(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun XmpPhotoPreviewPane(
+    photoKey: String,
     previewUrl: String,
     previewCacheKey: String,
     placeholderCacheKey: String?,
@@ -1114,7 +1126,7 @@ private fun XmpPhotoPreviewPane(
     modifier: Modifier = Modifier
 ) {
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
-    var intrinsicSize by remember(previewUrl, reloadVersion) { mutableStateOf<Size?>(null) }
+    var intrinsicSize by remember(photoKey) { mutableStateOf<Size?>(null) }
     var dragStartPx by remember { mutableStateOf<Offset?>(null) }
     var dragCurrentPx by remember { mutableStateOf<Offset?>(null) }
     val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f) }
@@ -1426,7 +1438,7 @@ private fun XmpPhotoPreviewPane(
                                             val ny2 = ((ey - oy) / dh).coerceIn(0f, 1f)
                                             val w = abs(nx2 - nx1)
                                             val h = abs(ny2 - ny1)
-                                            if (w >= 0.025f && h >= 0.025f) {
+                                            if (w >= 0.015f && h >= 0.015f) {
                                                 currentOnDrawDraftFace((nx1 + nx2) / 2f, (ny1 + ny2) / 2f, w, h)
                                             }
                                         }
