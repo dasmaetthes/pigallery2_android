@@ -711,4 +711,10 @@
     <string name="face_review_review_loaded">Geladene prüfen (%1$d)</string>
     <string name="face_review_load_more_unknown">Weitere unbekannte Gesichter laden (+%1$d)</string>
     <string name="xmp_face_adjust_hint">Rahmen zum Verschieben oder Ecken zum Anpassen ziehen</string>
+    <string name="filter_without_tags_or_person">Ohne Tags oder Person</string>
+    <string name="filter_without_tags_or_person_chip">Ohne Tags oder Person (%1$d/%2$d)</string>
+    <string name="filter_without_tags_or_person_empty_title">Alle Elemente getaggt</string>
+    <string name="filter_without_tags_or_person_empty_subtitle">Keine Elemente ohne Tags oder Person in dieser Ansicht.</string>
+    <string name="filter_show_all">Alle anzeigen</string>
+    <string name="face_review_fullscreen_cd">Im Vollbild anzeigen</string>
 </resources>

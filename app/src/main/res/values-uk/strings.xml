@@ -711,4 +711,10 @@
     <string name="face_review_review_loaded">Перевірити завантажені (%1$d)</string>
     <string name="face_review_load_more_unknown">Завантажити ще невідомі обличчя (+%1$d)</string>
     <string name="xmp_face_adjust_hint">Перетягніть рамку або кути, щоб змінити розмір</string>
+    <string name="filter_without_tags_or_person">Без тегів або особи</string>
+    <string name="filter_without_tags_or_person_chip">Без тегів або особи (%1$d/%2$d)</string>
+    <string name="filter_without_tags_or_person_empty_title">Усі елементи позначено</string>
+    <string name="filter_without_tags_or_person_empty_subtitle">У цьому перегляді немає елементів без тегів або особи.</string>
+    <string name="filter_show_all">Показати всі</string>
+    <string name="face_review_fullscreen_cd">На весь екран</string>
 </resources>

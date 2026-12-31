@@ -138,6 +138,12 @@ data class ApiMedia(
 
     val hasTags: Boolean
         get() = metadata?.keywords?.any { it.isNotBlank() } == true
+
+    val hasPerson: Boolean
+        get() = metadata?.faces?.any { !it.name.isNullOrBlank() } == true
+
+    val isWithoutTagsOrPerson: Boolean
+        get() = !hasTags || !hasPerson
 }
 
 // Album DTO Classes

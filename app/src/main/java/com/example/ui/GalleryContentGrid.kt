@@ -42,7 +42,8 @@ fun GalleryContentGrid(
     onFolderClick: (ApiSubFolder) -> Unit,
     onMediaClick: (ApiMedia) -> Unit,
     state: LazyGridState = rememberLazyGridState(),
-    firstItemFocusRequester: FocusRequester = remember { FocusRequester() }
+    firstItemFocusRequester: FocusRequester = remember { FocusRequester() },
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val cookies = viewModel.getCookiesHeader()
@@ -137,7 +138,7 @@ fun GalleryContentGrid(
         }
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val tvMetrics = remember(isTv, maxWidth, itemsPerRowLandscape, spacingDp) {
             if (isTv) {
                 calculateTvGalleryLayoutMetrics(

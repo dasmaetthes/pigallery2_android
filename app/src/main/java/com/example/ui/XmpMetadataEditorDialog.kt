@@ -44,6 +44,8 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -123,6 +125,8 @@ fun XmpMetadataEditorDialog(
     onNavigateToIndex: ((Int) -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
     val resolvedList = remember(mediaList, media) {
         if (mediaList.isNotEmpty()) mediaList else listOf(media)
@@ -444,9 +448,12 @@ fun XmpMetadataEditorDialog(
         when (val target = selectedFace) {
             is SelectedFaceTarget.Region -> {
                 if (target.index in regions.indices) {
-                    val updated = regions.toMutableList()
-                    updated[target.index] = updated[target.index].copy(name = cleanName, unsaved = true)
-                    regions = updated
+                    val current = regions[target.index]
+                    if (current.name != cleanName) {
+                        val updated = regions.toMutableList()
+                        updated[target.index] = current.copy(name = cleanName, unsaved = true)
+                        regions = updated
+                    }
                 }
             }
             is SelectedFaceTarget.Suggestion -> {
@@ -464,7 +471,6 @@ fun XmpMetadataEditorDialog(
                     suggestions = suggestions.filterNot {
                         it.id == sug.id || XmpEditorHelper.isSameFaceBox(it.x, it.y, it.w, it.h, sug.x, sug.y, sug.w, sug.h)
                     }
-                    selectedFace = SelectedFaceTarget.Region(regions.lastIndex)
                 }
             }
             is SelectedFaceTarget.Draft -> {
@@ -480,11 +486,13 @@ fun XmpMetadataEditorDialog(
                 suggestions = suggestions.filterNot {
                     XmpEditorHelper.isSameFaceBox(it.x, it.y, it.w, it.h, target.x, target.y, target.w, target.h)
                 }
-                selectedFace = SelectedFaceTarget.Region(regions.lastIndex)
             }
-            null -> Unit
+            null -> return
         }
-        facePersonInput = cleanName
+        focusManager.clearFocus()
+        keyboardController?.hide()
+        selectedFace = null
+        facePersonInput = ""
     }
 
     FullScreenModalDialog(
@@ -910,6 +918,8 @@ fun XmpMetadataEditorDialog(
                                             facePersonInput = ""
                                         },
                                         onCloseFaceEditor = {
+                                            focusManager.clearFocus()
+                                            keyboardController?.hide()
                                             selectedFace = null
                                             facePersonInput = ""
                                         },
@@ -1872,6 +1882,7 @@ private fun XmpPhotoPreviewPane(
                                         label = r.name.ifBlank { "?" },
                                         selected = isSelected,
                                         isSuggestion = false,
+                                        isUnsaved = r.unsaved,
                                         onClick = { onSelectFace(SelectedFaceTarget.Region(idx)) },
                                         modifier = Modifier.testTag("xmp_face_pill_region_$idx")
                                     )
@@ -1924,7 +1935,9 @@ private fun XmpPhotoPreviewPane(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surfaceContainer,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("xmp_face_editor_card")
                 ) {
                     Column(
                         modifier = Modifier.padding(12.dp),
@@ -2026,7 +2039,9 @@ private fun XmpPhotoPreviewPane(
                                     containerColor = ActionAcceptGreen,
                                     contentColor = ActionOnAcceptGreen
                                 ),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("xmp_face_apply_button")
                             ) {
                                 Text(stringResource(R.string.xmp_face_apply), maxLines = 1)
                             }
@@ -2123,21 +2138,26 @@ private fun XmpFacePersonPill(
     selected: Boolean,
     isSuggestion: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isUnsaved: Boolean = false
 ) {
     val containerColor = when {
         selected && isSuggestion -> XmpSuggestionAmberColor.copy(alpha = 0.25f)
+        isUnsaved && selected -> XmpUnsavedGreenColor.copy(alpha = 0.26f)
+        isUnsaved -> XmpUnsavedGreenColor.copy(alpha = 0.16f)
         selected -> MaterialTheme.colorScheme.primaryContainer
         isSuggestion -> XmpSuggestionAmberColor.copy(alpha = 0.14f)
         else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
     }
     val borderColor = when {
         isSuggestion -> XmpSuggestionAmberColor
+        isUnsaved -> XmpUnsavedGreenColor
         selected -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
     }
     val textColor = when {
         isSuggestion -> MaterialTheme.colorScheme.onSurface
+        isUnsaved -> MaterialTheme.colorScheme.onSurface
         else -> MaterialTheme.colorScheme.onPrimaryContainer
     }
     Box(

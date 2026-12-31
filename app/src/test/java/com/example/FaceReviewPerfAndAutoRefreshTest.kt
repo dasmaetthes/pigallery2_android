@@ -295,4 +295,85 @@ class FaceReviewPerfAndAutoRefreshTest {
         assertEquals(1, peopleCalls.get())
         assertTrue(updatedPeople.any { it.name == "Charlie" && it.count == 1 })
     }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp")
+    fun `deciding inside a person with remaining faces does not refresh until returning to overview`() {
+        val overviewCalls = AtomicInteger(0)
+        val decideCalls = AtomicInteger(0)
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        vm.api.client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                when {
+                    url.contains("/xmp/faces-review/decide") -> {
+                        decideCalls.incrementAndGet()
+                        jsonResponse(req, """{"error": null, "result": {"confirmed": 1, "dismissed": 0, "failed": 0}}""")
+                    }
+                    url.contains("/xmp/faces-review") -> {
+                        overviewCalls.incrementAndGet()
+                        val body = """
+                            {
+                              "error": null,
+                              "result": {
+                                "enabled": true,
+                                "totalPending": 3,
+                                "totalMatchedPending": 2,
+                                "totalUnknownPending": 1,
+                                "people": [
+                                  {
+                                    "name": "Alice",
+                                    "pendingCount": 2,
+                                    "photoCount": 2,
+                                    "items": [
+                                      {"id": "a1", "relativePath": "Trip/shared.jpg", "suggestedName": "Alice", "confidence": 0.92, "x": 0.5, "y": 0.5, "w": 0.2, "h": 0.2},
+                                      {"id": "a2", "relativePath": "Trip/a2.jpg", "suggestedName": "Alice", "confidence": 0.85, "x": 0.4, "y": 0.4, "w": 0.2, "h": 0.2}
+                                    ]
+                                  }
+                                ],
+                                "unknownClusters": [],
+                                "unknownSingles": [
+                                  {"id": "s1", "relativePath": "Trip/shared.jpg", "suggestedName": null, "confidence": 0.0, "x": 0.5, "y": 0.5, "w": 0.2, "h": 0.2}
+                                ],
+                                "knownPeople": [{"name": "Alice", "count": 4}]
+                              }
+                            }
+                        """.trimIndent()
+                        jsonResponse(req, body)
+                    }
+                    else -> jsonResponse(req, """{"error": null, "result": {"media": [], "directories": []}}""")
+                }
+            }
+            .build()
+
+        composeRule.setContent {
+            MaterialTheme {
+                FaceReviewTabContent(viewModel = vm)
+            }
+        }
+
+        composeRule.waitUntil(5_000) { overviewCalls.get() == 1 && vm.faceReviewTabState.value.overview != null }
+        composeRule.onNodeWithTag("face_review_person_card_Alice").performClick()
+        composeRule.waitForIdle()
+
+        // Confirm ONLY a1 (same box as unknown single s1, emptying unknownSingles while Alice still has a2!)
+        composeRule.onNodeWithTag("face_review_card_confirm_a1", useUnmergedTree = true).performClick()
+        composeRule.waitUntil(5_000) {
+            decideCalls.get() == 1 &&
+                vm.faceReviewTabState.value.overview?.people?.firstOrNull { it.name == "Alice" }?.items?.size == 1
+        }
+        composeRule.waitForIdle()
+
+        // Must stay inside Alice and NOT trigger an overview refresh yet
+        assertEquals(com.example.ui.FaceReviewRoute.Person("Alice"), vm.faceReviewTabState.value.route)
+        assertEquals("Overview must not refresh while still inside a person", 1, overviewCalls.get())
+        assertTrue(vm.faceReviewTabState.value.needsOverviewRefresh)
+
+        // Go back to overview -> now trigger the single deferred refresh
+        composeRule.onNodeWithTag("face_review_nav_button").performClick()
+        composeRule.waitUntil(5_000) { overviewCalls.get() == 2 }
+        assertEquals(com.example.ui.FaceReviewRoute.Overview, vm.faceReviewTabState.value.route)
+        assertEquals(2, overviewCalls.get())
+    }
 }

@@ -192,6 +192,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private val _activeMediaList = MutableStateFlow<List<ApiMedia>>(emptyList())
     val activeMediaList: StateFlow<List<ApiMedia>> = _activeMediaList.asStateFlow()
 
+    private val _showWithoutTagsOrPerson = MutableStateFlow(false)
+    val showWithoutTagsOrPerson: StateFlow<Boolean> = _showWithoutTagsOrPerson.asStateFlow()
+
     // Per-media monotonic reload version (keyed by normalized relativePath) to force
     // Coil + OkHttp to re-fetch updated image bytes & thumbnails after XMP edits.
     private val _mediaReloadVersions = MutableStateFlow<Map<String, Long>>(emptyMap())
@@ -1768,6 +1771,14 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     fun toggleFlattened() {
         isFlattened.value = !isFlattened.value
         loadCurrentDirectory()
+    }
+
+    fun toggleShowWithoutTagsOrPerson() {
+        _showWithoutTagsOrPerson.value = !_showWithoutTagsOrPerson.value
+    }
+
+    fun setShowWithoutTagsOrPerson(enabled: Boolean) {
+        _showWithoutTagsOrPerson.value = enabled
     }
 
     fun getFolderCoverUrl(folder: ApiSubFolder): String? {

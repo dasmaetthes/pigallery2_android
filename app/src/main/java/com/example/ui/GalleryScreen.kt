@@ -280,6 +280,7 @@ fun GalleryScreen(
     val protectedFolders by viewModel.protectedFolders.collectAsState()
     val hideProtectedItems by viewModel.hideProtectedItems.collectAsState()
     val effectiveHideProtectedItems = tvCapabilities.shouldEnforceItemLocking(hideProtectedItems)
+    val showWithoutTagsOrPerson by viewModel.showWithoutTagsOrPerson.collectAsState()
 
     val mapMediaList = remember(activeTab, galleryState, albumContentState, personContentState, rediscoverState, selectedAlbum, selectedPerson, protectedFolders, pathHistory, tvCapabilities.allowItemLocking) {
         when (activeTab) {
@@ -314,12 +315,25 @@ fun GalleryScreen(
         }
     }
 
-    val currentVisibleMediaList = remember(activeTab, mapMediaList, rediscoverState) {
+    val currentVisibleMediaList = remember(activeTab, mapMediaList, rediscoverState, showWithoutTagsOrPerson, selectedAlbum, selectedPerson) {
         when (activeTab) {
             ActiveTab.REDISCOVER -> {
                 if (rediscoverState is RediscoverUiState.Success) {
                     (rediscoverState as RediscoverUiState.Success).groupedMedia.values.flatten()
                 } else emptyList()
+            }
+            ActiveTab.GALLERY -> {
+                if (showWithoutTagsOrPerson) mapMediaList.filter { it.isWithoutTagsOrPerson } else mapMediaList
+            }
+            ActiveTab.ALBUMS -> {
+                if (showWithoutTagsOrPerson && selectedAlbum != null) {
+                    mapMediaList.filter { it.isWithoutTagsOrPerson }
+                } else mapMediaList
+            }
+            ActiveTab.PERSONS -> {
+                if (showWithoutTagsOrPerson && selectedPerson != null) {
+                    mapMediaList.filter { it.isWithoutTagsOrPerson }
+                } else mapMediaList
             }
             else -> mapMediaList
         }
@@ -1100,64 +1114,93 @@ fun GalleryTabContent(
                                     }
                                 }
                             }
-                            val mediaList = directory.media ?: emptyList()
-
-                            if (subfolders.isEmpty() && mediaList.isEmpty()) {
-                                if (isSearchActive) {
-                                    EmptyStateView(
-                                        title = stringResource(R.string.no_search_results),
-                                        subtitle = stringResource(R.string.no_search_results_subtitle),
-                                        illustration = EmptyStateIllustration.SEARCH,
-                                        guidanceText = stringResource(R.string.empty_guidance_search),
-                                        actionLabel = stringResource(R.string.empty_action_clear_search),
-                                        onAction = { viewModel.toggleSearchActive() },
-                                        secondaryActionLabel = stringResource(R.string.empty_action_advanced_search),
-                                        onSecondaryAction = onOpenQueryBuilder,
-                                        actionFocusRequester = galleryGridFirstItemFocusRequester
-                                    )
-                                } else if (galleryViewMode == GalleryViewMode.DATE) {
-                                    EmptyStateView(
-                                        title = stringResource(R.string.empty_date_period_title),
-                                        subtitle = stringResource(R.string.empty_date_period_subtitle),
-                                        illustration = EmptyStateIllustration.MEMORIES,
-                                        guidanceText = stringResource(R.string.empty_guidance_date),
-                                        actionLabel = stringResource(R.string.refresh),
-                                        onAction = { viewModel.refreshCurrentDirectory() },
-                                        actionFocusRequester = galleryGridFirstItemFocusRequester
-                                    )
+                            val showWithoutTagsOrPerson by viewModel.showWithoutTagsOrPerson.collectAsState()
+                            val rawMediaList = directory.media ?: emptyList()
+                            val mediaList = remember(rawMediaList, showWithoutTagsOrPerson) {
+                                if (showWithoutTagsOrPerson) {
+                                    rawMediaList.filter { it.isWithoutTagsOrPerson }
                                 } else {
-                                    EmptyStateView(
-                                        title = stringResource(R.string.folder_empty),
-                                        subtitle = stringResource(R.string.folder_empty_subtitle),
-                                        illustration = EmptyStateIllustration.MEMORIES,
-                                        guidanceText = stringResource(R.string.empty_guidance_folder),
-                                        actionLabel = stringResource(R.string.refresh),
-                                        onAction = { viewModel.refreshCurrentDirectory() },
-                                        actionFocusRequester = galleryGridFirstItemFocusRequester
+                                    rawMediaList
+                                }
+                            }
+
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                if (showWithoutTagsOrPerson) {
+                                    MissingMetadataFilterBanner(
+                                        filteredCount = mediaList.size,
+                                        totalCount = rawMediaList.size,
+                                        onClear = { viewModel.setShowWithoutTagsOrPerson(false) }
                                     )
                                 }
-                            } else {
-                                val scrollKey = state.contextKey.ifEmpty { viewModel.buildGalleryContextKey() }
-                                key(scrollKey) {
-                                    val gridState = rememberPersistedLazyGridState(viewModel, scrollKey)
-                                    GalleryContentGrid(
-                                        subfolders = subfolders,
-                                        mediaList = mediaList,
-                                        viewModel = viewModel,
-                                        onFolderClick = { folder ->
-                                            if (gridState.layoutInfo.totalItemsCount > 0) {
-                                                viewModel.saveScrollPosition(
-                                                    scrollKey,
-                                                    gridState.firstVisibleItemIndex,
-                                                    gridState.firstVisibleItemScrollOffset
-                                                )
-                                            }
-                                            viewModel.enterFolder(folder.path)
-                                        },
-                                        onMediaClick = { media -> viewModel.selectMedia(media, mediaList) },
-                                        state = gridState,
-                                        firstItemFocusRequester = galleryGridFirstItemFocusRequester
-                                    )
+                                if (subfolders.isEmpty() && mediaList.isEmpty()) {
+                                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                        if (showWithoutTagsOrPerson && rawMediaList.isNotEmpty()) {
+                                            EmptyStateView(
+                                                title = stringResource(R.string.filter_without_tags_or_person_empty_title),
+                                                subtitle = stringResource(R.string.filter_without_tags_or_person_empty_subtitle),
+                                                illustration = EmptyStateIllustration.SEARCH,
+                                                actionLabel = stringResource(R.string.filter_show_all),
+                                                onAction = { viewModel.setShowWithoutTagsOrPerson(false) },
+                                                actionFocusRequester = galleryGridFirstItemFocusRequester
+                                            )
+                                        } else if (isSearchActive) {
+                                            EmptyStateView(
+                                                title = stringResource(R.string.no_search_results),
+                                                subtitle = stringResource(R.string.no_search_results_subtitle),
+                                                illustration = EmptyStateIllustration.SEARCH,
+                                                guidanceText = stringResource(R.string.empty_guidance_search),
+                                                actionLabel = stringResource(R.string.empty_action_clear_search),
+                                                onAction = { viewModel.toggleSearchActive() },
+                                                secondaryActionLabel = stringResource(R.string.empty_action_advanced_search),
+                                                onSecondaryAction = onOpenQueryBuilder,
+                                                actionFocusRequester = galleryGridFirstItemFocusRequester
+                                            )
+                                        } else if (galleryViewMode == GalleryViewMode.DATE) {
+                                            EmptyStateView(
+                                                title = stringResource(R.string.empty_date_period_title),
+                                                subtitle = stringResource(R.string.empty_date_period_subtitle),
+                                                illustration = EmptyStateIllustration.MEMORIES,
+                                                guidanceText = stringResource(R.string.empty_guidance_date),
+                                                actionLabel = stringResource(R.string.refresh),
+                                                onAction = { viewModel.refreshCurrentDirectory() },
+                                                actionFocusRequester = galleryGridFirstItemFocusRequester
+                                            )
+                                        } else {
+                                            EmptyStateView(
+                                                title = stringResource(R.string.folder_empty),
+                                                subtitle = stringResource(R.string.folder_empty_subtitle),
+                                                illustration = EmptyStateIllustration.MEMORIES,
+                                                guidanceText = stringResource(R.string.empty_guidance_folder),
+                                                actionLabel = stringResource(R.string.refresh),
+                                                onAction = { viewModel.refreshCurrentDirectory() },
+                                                actionFocusRequester = galleryGridFirstItemFocusRequester
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    val scrollKey = state.contextKey.ifEmpty { viewModel.buildGalleryContextKey() }
+                                    key(scrollKey) {
+                                        val gridState = rememberPersistedLazyGridState(viewModel, scrollKey)
+                                        GalleryContentGrid(
+                                            subfolders = subfolders,
+                                            mediaList = mediaList,
+                                            viewModel = viewModel,
+                                            onFolderClick = { folder ->
+                                                if (gridState.layoutInfo.totalItemsCount > 0) {
+                                                    viewModel.saveScrollPosition(
+                                                        scrollKey,
+                                                        gridState.firstVisibleItemIndex,
+                                                        gridState.firstVisibleItemScrollOffset
+                                                    )
+                                                }
+                                                viewModel.enterFolder(folder.path)
+                                            },
+                                            onMediaClick = { media -> viewModel.selectMedia(media, mediaList) },
+                                            state = gridState,
+                                            firstItemFocusRequester = galleryGridFirstItemFocusRequester,
+                                            modifier = Modifier.weight(1f).fillMaxWidth()
+                                        )
+                                    }
                                 }
                             }
                         }

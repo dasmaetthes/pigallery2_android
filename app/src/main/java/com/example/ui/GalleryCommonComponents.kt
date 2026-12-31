@@ -28,8 +28,10 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MotionPhotosOn
 import androidx.compose.material.icons.filled.Search
@@ -1267,5 +1269,55 @@ fun SortDialog(
                 )
             }
         }
+    }
+}
+
+@Composable
+fun MissingMetadataFilterBanner(
+    filteredCount: Int,
+    totalCount: Int,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .testTag("missing_metadata_filter_banner"),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        val labelText = if (totalCount > 0) {
+            stringResource(R.string.filter_without_tags_or_person_chip, filteredCount, totalCount)
+        } else {
+            stringResource(R.string.filter_without_tags_or_person)
+        }
+        InputChip(
+            selected = true,
+            onClick = onClear,
+            label = {
+                Text(
+                    text = labelText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Default.FilterList,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+            },
+            trailingIcon = {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = stringResource(R.string.filter_show_all),
+                    modifier = Modifier.size(18.dp)
+                )
+            },
+            modifier = Modifier
+                .tvFocus(shape = RoundedCornerShape(8.dp))
+                .testTag("missing_metadata_filter_chip")
+        )
     }
 }

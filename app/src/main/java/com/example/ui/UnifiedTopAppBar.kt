@@ -23,11 +23,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Deselect
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Info
@@ -953,6 +955,7 @@ private fun UnifiedOverflowMenu(
     onOpenAbout: () -> Unit
 ) {
     val context = LocalContext.current
+    val showWithoutTagsOrPerson by viewModel.showWithoutTagsOrPerson.collectAsState()
     var showMoreMenu by remember { mutableStateOf(false) }
     val menuCoroutineScope = rememberCoroutineScope()
     LaunchedEffect(activeTab, isSelectMode) {
@@ -1181,7 +1184,51 @@ private fun UnifiedOverflowMenu(
                 )
             }
 
-            val hasGroup1Items = activeTab == ActiveTab.GALLERY || showDeleteAlbum || showTvRefresh
+            val showFilterWithoutTagsOrPerson = activeTab == ActiveTab.GALLERY ||
+                (activeTab == ActiveTab.ALBUMS && selectedAlbum != null) ||
+                (activeTab == ActiveTab.PERSONS && selectedPerson != null)
+            if (showFilterWithoutTagsOrPerson) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = stringResource(R.string.filter_without_tags_or_person),
+                            color = if (showWithoutTagsOrPerson) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            }
+                        )
+                    },
+                    onClick = {
+                        dismissMenuAndRun { viewModel.toggleShowWithoutTagsOrPerson() }
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.FilterList,
+                            contentDescription = null,
+                            tint = if (showWithoutTagsOrPerson) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    },
+                    trailingIcon = if (showWithoutTagsOrPerson) {
+                        {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    } else null,
+                    modifier = Modifier
+                        .tvFocus(shape = RoundedCornerShape(8.dp))
+                        .testTag("menu_filter_without_tags_or_person")
+                )
+            }
+
+            val hasGroup1Items = activeTab == ActiveTab.GALLERY || showFilterWithoutTagsOrPerson || showDeleteAlbum || showTvRefresh
 
             // --- Group 2: Share Link Action ---
             val currentShareTarget: ShareTarget? = if (!tvCapabilities.allowShareLinks) null else when (activeTab) {

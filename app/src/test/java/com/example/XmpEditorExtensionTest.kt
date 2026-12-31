@@ -27,6 +27,7 @@ import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
@@ -1008,8 +1009,20 @@ class XmpEditorExtensionTest {
             .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         val toggleBounds = composeRule.onNodeWithTag("face_review_toggle_full_p1", useUnmergedTree = true)
             .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val fullscreenBounds = composeRule.onNodeWithTag("face_review_fullscreen_p1", useUnmergedTree = true)
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         assertEquals(selBounds.center.y, confBounds.center.y, 4f)
         assertEquals(selBounds.center.y, toggleBounds.center.y, 4f)
+        assertEquals(selBounds.center.y, fullscreenBounds.center.y, 4f)
+        assertTrue("Fullscreen button must sit to the right of full/crop toggle", fullscreenBounds.left >= toggleBounds.right - 2f)
+
+        // Tapping fullscreen icon opens zoomable fullscreen preview and closes cleanly
+        composeRule.onNodeWithTag("face_review_fullscreen_p1", useUnmergedTree = true).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("face_review_fullscreen_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("face_review_fullscreen_close_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("face_review_fullscreen_dialog").assertDoesNotExist()
 
         // 3. Per-card 3-icon row has Accept, Other person, Reject all aligned on one row
         val cardConfirm = composeRule.onNodeWithTag("face_review_card_confirm_p1", useUnmergedTree = true)
@@ -3049,6 +3062,102 @@ class XmpEditorExtensionTest {
         composeRule.onNodeWithTag("xmp_video_speed_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("xmp_video_speed_button").assertTextContains("1x")
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp")
+    fun `xmp face apply button updates person pill, closes inline editor card, and marks changes unsaved`() {
+        prefs.serverUrl = "https://gallery.example.org"
+        prefs.xmpEditorBasePath = "/pgapi/extension"
+        prefs.csrfToken = "test-csrf-token"
+        prefs.cookies = "pigallery2-session=abc"
+        prefs.xmpEditorExtensionChecked = true
+        prefs.xmpEditorExtensionInstalled = true
+        prefs.xmpEditorCanEdit = true
+
+        val vm = GalleryViewModel(context.applicationContext as Application)
+        vm.api.client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val path = chain.request().url.encodedPath
+                val body = when {
+                    path == "/pgapi/extension/xmp/photo/Trip/portrait.jpg" -> """
+                        {
+                          "error": null,
+                          "result": {
+                            "relativePath": "Trip/portrait.jpg",
+                            "delimiter": "|",
+                            "tags": [],
+                            "folderTags": [],
+                            "rating": 0,
+                            "faces": {
+                              "enabled": true,
+                              "regions": [
+                                {"name": "Anna", "x": 0.4, "y": 0.4, "w": 0.2, "h": 0.2}
+                              ],
+                              "suggestions": []
+                            }
+                          }
+                        }
+                    """.trimIndent()
+                    path.endsWith("/xmp/taxonomy") -> """{"error":null,"result":{"delimiter":"|","allTags":[],"lastFive":[],"counts":{}}}"""
+                    path.endsWith("/xmp/people") -> """{"error":null,"result":{"people":["Anna","Maria"]}}"""
+                    else -> """{"error":null,"result":{}}"""
+                }
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val photo = ApiMedia(
+            id = 101,
+            name = "portrait.jpg",
+            parentPath = "Trip",
+            metadata = ApiMediaMetadata()
+        )
+
+        composeRule.setContent {
+            androidx.compose.material3.MaterialTheme {
+                com.example.ui.XmpMetadataEditorDialog(
+                    media = photo,
+                    viewModel = vm,
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            runCatching {
+                composeRule.onNodeWithTag("xmp_face_pill_region_0").assertIsDisplayed()
+                true
+            }.getOrDefault(false)
+        }
+
+        composeRule.onNodeWithTag("xmp_face_pill_region_0").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("xmp_face_editor_card").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("xmp_face_person_input")
+            .performScrollTo()
+            .performTextReplacement("Maria")
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("xmp_face_apply_button")
+            .performScrollTo()
+            .assertIsEnabled()
+            .performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("xmp_face_editor_card").assertDoesNotExist()
+        composeRule.onNodeWithTag("xmp_face_pill_region_0").assertTextContains("Maria")
+
+        composeRule.onNodeWithTag("xmp_editor_close_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("xmp_unsaved_dialog").assertIsDisplayed()
     }
 }
 

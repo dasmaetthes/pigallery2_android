@@ -711,4 +711,10 @@
     <string name="face_review_review_loaded">Review loaded (%1$d)</string>
     <string name="face_review_load_more_unknown">Load more unknown faces (+%1$d)</string>
     <string name="xmp_face_adjust_hint">Drag box to move or corners to resize</string>
+    <string name="filter_without_tags_or_person">Without tags or person</string>
+    <string name="filter_without_tags_or_person_chip">Without tags or person (%1$d/%2$d)</string>
+    <string name="filter_without_tags_or_person_empty_title">All items tagged</string>
+    <string name="filter_without_tags_or_person_empty_subtitle">No items without tags or person in this view.</string>
+    <string name="filter_show_all">Show all</string>
+    <string name="face_review_fullscreen_cd">Show fullscreen</string>
 </resources>

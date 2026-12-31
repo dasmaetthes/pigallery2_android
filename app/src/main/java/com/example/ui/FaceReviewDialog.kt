@@ -10,9 +10,12 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -31,10 +34,18 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -46,8 +57,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.*
 import com.example.ui.theme.ActionAcceptGreen
@@ -57,6 +70,8 @@ import com.example.ui.theme.actionRejectColor
 import com.example.ui.theme.actionRejectContainerColor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 sealed class FaceReviewRoute {
@@ -88,7 +103,8 @@ data class FaceReviewTabState(
     val showOtherPersonBar: Boolean = false,
     val unknownLimit: Int = 500,
     val isPersonSearchActive: Boolean = false,
-    val personSearchQuery: String = ""
+    val personSearchQuery: String = "",
+    val needsOverviewRefresh: Boolean = false
 )
 
 /**
@@ -176,6 +192,7 @@ private fun FaceReviewContent(
     var showOverflowMenu by remember { mutableStateOf(false) }
     var pendingRestoreMode by remember { mutableStateOf<String?>(null) }
     var singleAssignItem by remember { mutableStateOf<XmpFaceReviewItem?>(null) }
+    var fullscreenItem by remember { mutableStateOf<XmpFaceReviewItem?>(null) }
     var singleAssignInput by remember { mutableStateOf("") }
     var madeChanges by remember { mutableStateOf(false) }
     var loadSeq by remember { mutableIntStateOf(0) }
@@ -259,7 +276,8 @@ private fun FaceReviewContent(
                                 showOtherPersonBar = false,
                                 isLoading = false,
                                 isRefreshing = false,
-                                errorMessage = null
+                                errorMessage = null,
+                                needsOverviewRefresh = false
                             )
                         } else {
                             cur.copy(
@@ -268,7 +286,8 @@ private fun FaceReviewContent(
                                 fullPhotoItemIds = prunedFull,
                                 isLoading = false,
                                 isRefreshing = false,
-                                errorMessage = null
+                                errorMessage = null,
+                                needsOverviewRefresh = false
                             )
                         }
                     }
@@ -378,6 +397,10 @@ private fun FaceReviewContent(
     }
 
     fun openRoute(next: FaceReviewRoute) {
+        val prev = currentTabState()
+        val shouldRefreshOverview = next == FaceReviewRoute.Overview &&
+            prev.route != FaceReviewRoute.Overview &&
+            prev.needsOverviewRefresh
         updateTabState { cur ->
             val data = cur.overview
             val nextSelected = when (next) {
@@ -395,8 +418,12 @@ private fun FaceReviewContent(
                 assignPersonInput = "",
                 showOtherPersonBar = false,
                 fullPhotoItemIds = emptySet(),
-                selectedIds = nextSelected
+                selectedIds = nextSelected,
+                needsOverviewRefresh = if (shouldRefreshOverview) false else cur.needsOverviewRefresh
             )
+        }
+        if (shouldRefreshOverview) {
+            loadOverview(isRefresh = true)
         }
     }
 
@@ -429,9 +456,6 @@ private fun FaceReviewContent(
             if (rem.isEmpty()) null else cluster.copy(items = rem, count = rem.size)
         }
         val updatedSingles = current.unknownSingles.filterNot { shouldRemove(it) }
-        val anyGroupFinished = updatedPeople.size < current.people.size ||
-            updatedClusters.size < current.unknownClusters.size ||
-            (current.unknownSingles.isNotEmpty() && updatedSingles.isEmpty())
         val totalMatched = updatedPeople.sumOf { it.pendingCount }
         val prevLoadedUnknown = current.unknownClusters.sumOf { it.items.size } + current.unknownSingles.size
         val nextLoadedUnknown = updatedClusters.sumOf { it.items.size } + updatedSingles.size
@@ -476,17 +500,19 @@ private fun FaceReviewContent(
                     selectedIds = emptySet(),
                     fullPhotoItemIds = emptySet(),
                     assignPersonInput = "",
-                    showOtherPersonBar = false
+                    showOtherPersonBar = false,
+                    needsOverviewRefresh = false
                 )
             } else {
                 cur.copy(
                     overview = updatedOverview,
                     selectedIds = cur.selectedIds - decidedIdSet,
-                    fullPhotoItemIds = cur.fullPhotoItemIds - decidedIdSet
+                    fullPhotoItemIds = cur.fullPhotoItemIds - decidedIdSet,
+                    needsOverviewRefresh = true
                 )
             }
         }
-        return finishedActiveRoute || anyGroupFinished
+        return finishedActiveRoute
     }
 
     fun submitDecisions(items: List<XmpFaceReviewItem>, action: String, targetName: String? = null) {
@@ -517,21 +543,27 @@ private fun FaceReviewContent(
                             failedSet.isNotEmpty() -> items.filterNot { failedSet.contains(it.id) }
                             else -> emptyList()
                         }
-                        if (succeededItems.isNotEmpty()) {
+                        val finishedActive = if (succeededItems.isNotEmpty()) {
                             applyOptimisticRemoval(succeededItems, confirmedPersonName = resolvedTargetName)
+                        } else {
+                            false
                         }
                         val baseSummary = context.getString(R.string.face_review_decided_summary, res.confirmed, res.dismissed)
                         val failNote = res.error?.let { " (${res.failed} failed: $it)" } ?: " (${res.failed} failed)"
                         showToast(baseSummary + failNote, Toast.LENGTH_LONG)
-                        loadOverview(isRefresh = true)
+                        if (finishedActive) {
+                            loadOverview(isRefresh = true)
+                        } else {
+                            updateTabState { it.copy(needsOverviewRefresh = true) }
+                        }
                     } else {
-                        val finishedGroup = applyOptimisticRemoval(items, confirmedPersonName = resolvedTargetName)
+                        val finishedActive = applyOptimisticRemoval(items, confirmedPersonName = resolvedTargetName)
                         showToast(
                             context.getString(R.string.face_review_decided_summary, res.confirmed, res.dismissed),
                             Toast.LENGTH_SHORT
                         )
-                        // Automatically refresh Face Check overview when a person or unknown person finishes
-                        if (finishedGroup) {
+                        // Only refresh Face Check overview when the active person or unknown group finishes
+                        if (finishedActive) {
                             loadOverview(isRefresh = true)
                         }
                     }
@@ -1098,6 +1130,9 @@ private fun FaceReviewContent(
                                 },
                                 onQuickDismissSingle = { item ->
                                     submitDecisions(listOf(item), "dismiss", null)
+                                },
+                                onOpenFullscreen = { item ->
+                                    fullscreenItem = item
                                 }
                             )
                         }
@@ -1281,6 +1316,17 @@ private fun FaceReviewContent(
                         .padding(horizontal = 24.dp)
                         .widthIn(max = 420.dp)
                         .testTag("face_review_single_assign_dialog")
+                )
+            }
+
+            val previewItem = fullscreenItem
+            if (previewItem != null) {
+                FaceReviewFullscreenDialog(
+                    item = previewItem,
+                    viewModel = viewModel,
+                    cookies = cookies,
+                    reloadVersion = mediaReloadVersions[previewItem.relativePath] ?: 0L,
+                    onDismiss = { fullscreenItem = null }
                 )
             }
         }
@@ -1724,7 +1770,8 @@ private fun FaceReviewDetailContent(
     onDismissSelected: () -> Unit,
     onQuickConfirmSingle: (XmpFaceReviewItem) -> Unit,
     onQuickAssignOtherSingle: (XmpFaceReviewItem) -> Unit,
-    onQuickDismissSingle: (XmpFaceReviewItem) -> Unit
+    onQuickDismissSingle: (XmpFaceReviewItem) -> Unit,
+    onOpenFullscreen: (XmpFaceReviewItem) -> Unit
 ) {
     val selectedCount = items.count { selectedIds.contains(it.id) }
     val newPersonTemplate = stringResource(R.string.xmp_face_new_person)
@@ -2026,14 +2073,14 @@ private fun FaceReviewDetailContent(
                                 modifier = Modifier
                                     .align(Alignment.TopStart)
                                     .fillMaxWidth()
-                                    .padding(horizontal = 6.dp)
+                                    .padding(horizontal = 4.dp)
                                     .testTag("face_review_card_top_bar_${item.id}"),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(24.dp)
+                                        .size(22.dp)
                                         .clip(CircleShape)
                                         .background(
                                             if (isSelected) MaterialTheme.colorScheme.primary
@@ -2054,7 +2101,7 @@ private fun FaceReviewDetailContent(
                                             imageVector = Icons.Default.Check,
                                             contentDescription = null,
                                             tint = MaterialTheme.colorScheme.onPrimary,
-                                            modifier = Modifier.size(15.dp)
+                                            modifier = Modifier.size(14.dp)
                                         )
                                     }
                                 }
@@ -2068,7 +2115,7 @@ private fun FaceReviewDetailContent(
                                     ) {
                                         Box(
                                             contentAlignment = Alignment.Center,
-                                            modifier = Modifier.padding(horizontal = 7.dp)
+                                            modifier = Modifier.padding(horizontal = 5.dp)
                                         ) {
                                             Text(
                                                 text = "${(item.confidence * 100).roundToInt()}%",
@@ -2080,13 +2127,15 @@ private fun FaceReviewDetailContent(
                                         }
                                     }
                                 }
-                                Box(
+                                Row(
                                     modifier = Modifier.weight(1f),
-                                    contentAlignment = Alignment.CenterEnd
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .minimumInteractiveComponentSize()
+                                            .weight(1f, fill = false)
+                                            .heightIn(min = 48.dp)
                                             .clip(RoundedCornerShape(999.dp))
                                             .clickable(
                                                 role = Role.Button,
@@ -2102,7 +2151,7 @@ private fun FaceReviewDetailContent(
                                         ) {
                                             Box(
                                                 contentAlignment = Alignment.Center,
-                                                modifier = Modifier.padding(horizontal = 8.dp)
+                                                modifier = Modifier.padding(horizontal = 6.dp)
                                             ) {
                                                 Text(
                                                     text = stringResource(
@@ -2113,6 +2162,33 @@ private fun FaceReviewDetailContent(
                                                     maxLines = 1,
                                                     softWrap = false,
                                                     overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .widthIn(min = 26.dp)
+                                            .heightIn(min = 48.dp)
+                                            .clip(CircleShape)
+                                            .clickable(
+                                                role = Role.Button,
+                                                onClick = { onOpenFullscreen(item) }
+                                            )
+                                            .testTag("face_review_fullscreen_${item.id}"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Surface(
+                                            color = Color.Black.copy(alpha = 0.68f),
+                                            shape = CircleShape,
+                                            modifier = Modifier.size(24.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Default.OpenInFull,
+                                                    contentDescription = stringResource(R.string.face_review_fullscreen_cd),
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(13.dp)
                                                 )
                                             }
                                         }
@@ -2279,3 +2355,221 @@ private fun FaceReviewDetailContent(
         }
     }
 }
+
+@Composable
+private fun FaceReviewFullscreenDialog(
+    item: XmpFaceReviewItem,
+    viewModel: GalleryViewModel,
+    cookies: String,
+    reloadVersion: Long,
+    onDismiss: () -> Unit
+) {
+    val previewUrl = remember(item.relativePath) {
+        viewModel.getXmpPreviewUrl(item.relativePath, minSize = 1280)
+            .ifBlank { viewModel.getXmpPreviewUrl(item.relativePath) }
+    }
+    val request = rememberAuthenticatedImageRequest(
+        url = previewUrl,
+        cookies = cookies,
+        cacheKey = "face_fullscreen_${item.relativePath}",
+        placeholderMemoryCacheKey = "face_crop_${item.relativePath}",
+        reloadVersion = reloadVersion
+    )
+    var showFaceBox by remember(item.id) { mutableStateOf(true) }
+    var zoomScale by remember(item.id) { mutableFloatStateOf(1f) }
+    var panOffset by remember(item.id) { mutableStateOf(Offset.Zero) }
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    var intrinsicSize by remember(item.relativePath) { mutableStateOf<Size?>(null) }
+
+    val cw = containerSize.width.toFloat()
+    val ch = containerSize.height.toFloat()
+    val imgW = intrinsicSize?.width?.takeIf { it.isFinite() && it > 0f } ?: 0f
+    val imgH = intrinsicSize?.height?.takeIf { it.isFinite() && it > 0f } ?: 0f
+    val fitMetrics = remember(cw, ch, imgW, imgH) {
+        if (cw > 0f && ch > 0f && imgW > 0f && imgH > 0f) {
+            val s = min(cw / imgW, ch / imgH)
+            val dw = imgW * s
+            val dh = imgH * s
+            floatArrayOf(dw, dh, (cw - dw) / 2f, (ch - dh) / 2f)
+        } else null
+    }
+    val boxColor = MaterialTheme.colorScheme.primary
+
+    FullScreenModalDialog(
+        onDismissRequest = onDismiss,
+        dismissOnBackPress = true
+    ) {
+        BackHandler { onDismiss() }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .testTag("face_review_fullscreen_dialog")
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clipToBounds()
+                    .onSizeChanged { containerSize = it }
+                    .pointerInput(item.id) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                if (zoomScale > 1.05f) {
+                                    zoomScale = 1f
+                                    panOffset = Offset.Zero
+                                } else {
+                                    zoomScale = 2.5f
+                                }
+                            }
+                        )
+                    }
+                    .pointerInput(item.id) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            val newZoom = (zoomScale * zoom).coerceIn(1f, 5f)
+                            zoomScale = newZoom
+                            if (newZoom <= 1.01f) {
+                                panOffset = Offset.Zero
+                            } else {
+                                val dw = fitMetrics?.get(0) ?: cw
+                                val dh = fitMetrics?.get(1) ?: ch
+                                val maxX = max(0f, (dw * newZoom - cw) / 2f)
+                                val maxY = max(0f, (dh * newZoom - ch) / 2f)
+                                panOffset = Offset(
+                                    x = (panOffset.x + pan.x).coerceIn(-maxX, maxX),
+                                    y = (panOffset.y + pan.y).coerceIn(-maxY, maxY)
+                                )
+                            }
+                        }
+                    }
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = zoomScale
+                            scaleY = zoomScale
+                            translationX = panOffset.x
+                            translationY = panOffset.y
+                        }
+                ) {
+                    AsyncImage(
+                        model = request,
+                        contentDescription = item.fileName,
+                        contentScale = ContentScale.Fit,
+                        onSuccess = { state ->
+                            val sz = state.painter.intrinsicSize
+                            if (sz.width > 0f && sz.height > 0f) {
+                                intrinsicSize = sz
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    if (showFaceBox && fitMetrics != null &&
+                        item.x.isFinite() && item.y.isFinite() &&
+                        item.w.isFinite() && item.h.isFinite() &&
+                        item.w > 0f && item.h > 0f
+                    ) {
+                        val dw = fitMetrics[0]
+                        val dh = fitMetrics[1]
+                        val ox = fitMetrics[2]
+                        val oy = fitMetrics[3]
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            drawRect(
+                                color = boxColor,
+                                topLeft = Offset(
+                                    ox + (item.x - item.w / 2f) * dw,
+                                    oy + (item.y - item.h / 2f) * dh
+                                ),
+                                size = Size(item.w * dw, item.h * dh),
+                                style = Stroke(width = (3.dp.toPx() / zoomScale.coerceAtLeast(1f)))
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Top overlay bar with close, file details, and face box toggle
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent)
+                        )
+                    )
+                    .statusBarsPadding()
+                    .padding(horizontal = 4.dp, vertical = 6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("face_review_fullscreen_close_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.close),
+                            tint = Color.White
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                        Text(
+                            text = item.fileName,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val subtitle = buildList {
+                            if (item.folderName.isNotEmpty()) add(item.folderName)
+                            if (item.confidence > 0f) add("${(item.confidence * 100).roundToInt()}%")
+                        }.joinToString(" · ")
+                        if (subtitle.isNotEmpty()) {
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.78f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { showFaceBox = !showFaceBox },
+                        modifier = Modifier.testTag("face_review_fullscreen_toggle_box")
+                    ) {
+                        Icon(
+                            imageVector = if (showFaceBox) Icons.Default.CropFree else Icons.Default.HideImage,
+                            contentDescription = stringResource(
+                                if (showFaceBox) R.string.xmp_faces_hide_boxes else R.string.xmp_faces_show_boxes
+                            ),
+                            tint = if (showFaceBox) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.78f)
+                        )
+                    }
+                }
+            }
+
+            if (item.mediaType.equals("video", ignoreCase = true)) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.7f),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = 18.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.face_review_video_badge),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+

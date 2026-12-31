@@ -93,34 +93,65 @@ fun AlbumsTabContent(
                         }
                     }
                     is GalleryUiState.Success -> {
-                        val mediaList = state.directory.media ?: emptyList()
-                        if (mediaList.isEmpty()) {
-                            EmptyStateView(
-                                title = stringResource(R.string.no_items_in_album),
-                                subtitle = stringResource(R.string.no_items_in_album_subtitle),
-                                icon = Icons.Outlined.PhotoLibrary,
-                                illustration = EmptyStateIllustration.ALBUMS,
-                                guidanceText = stringResource(R.string.empty_guidance_album_detail),
-                                actionLabel = stringResource(R.string.refresh),
-                                onAction = { selectedAlbum?.let { viewModel.refreshAlbumContent(it) } },
-                                actionFocusRequester = firstItemFocusRequester
-                            )
-                        } else {
-                            val activeAlbum = selectedAlbum
-                            val detailScrollKey = "album_detail:${activeAlbum?.id}_${activeAlbum?.name}"
-                            key(detailScrollKey) {
-                                val detailGridState = rememberPersistedLazyGridState(viewModel, detailScrollKey)
-                                GalleryContentGrid(
-                                    subfolders = emptyList(),
-                                    mediaList = mediaList,
-                                    viewModel = viewModel,
-                                    onFolderClick = {},
-                                    onMediaClick = { media ->
-                                        viewModel.selectMedia(media, mediaList)
-                                    },
-                                    state = detailGridState,
-                                    firstItemFocusRequester = firstItemFocusRequester
+                        val showWithoutTagsOrPerson by viewModel.showWithoutTagsOrPerson.collectAsState()
+                        val rawMediaList = state.directory.media ?: emptyList()
+                        val mediaList = remember(rawMediaList, showWithoutTagsOrPerson) {
+                            if (showWithoutTagsOrPerson) {
+                                rawMediaList.filter { it.isWithoutTagsOrPerson }
+                            } else {
+                                rawMediaList
+                            }
+                        }
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            if (showWithoutTagsOrPerson) {
+                                MissingMetadataFilterBanner(
+                                    filteredCount = mediaList.size,
+                                    totalCount = rawMediaList.size,
+                                    onClear = { viewModel.setShowWithoutTagsOrPerson(false) }
                                 )
+                            }
+                            if (mediaList.isEmpty()) {
+                                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                    if (showWithoutTagsOrPerson && rawMediaList.isNotEmpty()) {
+                                        EmptyStateView(
+                                            title = stringResource(R.string.filter_without_tags_or_person_empty_title),
+                                            subtitle = stringResource(R.string.filter_without_tags_or_person_empty_subtitle),
+                                            illustration = EmptyStateIllustration.SEARCH,
+                                            actionLabel = stringResource(R.string.filter_show_all),
+                                            onAction = { viewModel.setShowWithoutTagsOrPerson(false) },
+                                            actionFocusRequester = firstItemFocusRequester
+                                        )
+                                    } else {
+                                        EmptyStateView(
+                                            title = stringResource(R.string.no_items_in_album),
+                                            subtitle = stringResource(R.string.no_items_in_album_subtitle),
+                                            icon = Icons.Outlined.PhotoLibrary,
+                                            illustration = EmptyStateIllustration.ALBUMS,
+                                            guidanceText = stringResource(R.string.empty_guidance_album_detail),
+                                            actionLabel = stringResource(R.string.refresh),
+                                            onAction = { selectedAlbum?.let { viewModel.refreshAlbumContent(it) } },
+                                            actionFocusRequester = firstItemFocusRequester
+                                        )
+                                    }
+                                }
+                            } else {
+                                val activeAlbum = selectedAlbum
+                                val detailScrollKey = "album_detail:${activeAlbum?.id}_${activeAlbum?.name}"
+                                key(detailScrollKey) {
+                                    val detailGridState = rememberPersistedLazyGridState(viewModel, detailScrollKey)
+                                    GalleryContentGrid(
+                                        subfolders = emptyList(),
+                                        mediaList = mediaList,
+                                        viewModel = viewModel,
+                                        onFolderClick = {},
+                                        onMediaClick = { media ->
+                                            viewModel.selectMedia(media, mediaList)
+                                        },
+                                        state = detailGridState,
+                                        firstItemFocusRequester = firstItemFocusRequester,
+                                        modifier = Modifier.weight(1f).fillMaxWidth()
+                                    )
+                                }
                             }
                         }
                     }
@@ -433,34 +464,65 @@ fun PersonsTabContent(
                     }
                 }
                 is GalleryUiState.Success -> {
-                    val mediaList = state.directory.media ?: emptyList()
-                    if (mediaList.isEmpty()) {
-                        EmptyStateView(
-                            title = stringResource(R.string.no_items_for_person),
-                            subtitle = stringResource(R.string.no_items_for_person_subtitle),
-                            icon = Icons.Outlined.Person,
-                            illustration = EmptyStateIllustration.PEOPLE,
-                            guidanceText = stringResource(R.string.empty_guidance_person_detail),
-                            actionLabel = stringResource(R.string.refresh),
-                            onAction = { selectedPerson?.let { viewModel.refreshPersonContent(it) } },
-                            actionFocusRequester = firstItemFocusRequester
-                        )
-                    } else {
-                        val activePerson = selectedPerson
-                        val detailScrollKey = "person_detail:${activePerson?.name}"
-                        key(detailScrollKey) {
-                            val detailGridState = rememberPersistedLazyGridState(viewModel, detailScrollKey)
-                            GalleryContentGrid(
-                                subfolders = emptyList(),
-                                mediaList = mediaList,
-                                viewModel = viewModel,
-                                onFolderClick = {},
-                                onMediaClick = { media ->
-                                    viewModel.selectMedia(media, mediaList)
-                                },
-                                state = detailGridState,
-                                firstItemFocusRequester = firstItemFocusRequester
+                    val showWithoutTagsOrPerson by viewModel.showWithoutTagsOrPerson.collectAsState()
+                    val rawMediaList = state.directory.media ?: emptyList()
+                    val mediaList = remember(rawMediaList, showWithoutTagsOrPerson) {
+                        if (showWithoutTagsOrPerson) {
+                            rawMediaList.filter { it.isWithoutTagsOrPerson }
+                        } else {
+                            rawMediaList
+                        }
+                    }
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        if (showWithoutTagsOrPerson) {
+                            MissingMetadataFilterBanner(
+                                filteredCount = mediaList.size,
+                                totalCount = rawMediaList.size,
+                                onClear = { viewModel.setShowWithoutTagsOrPerson(false) }
                             )
+                        }
+                        if (mediaList.isEmpty()) {
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                if (showWithoutTagsOrPerson && rawMediaList.isNotEmpty()) {
+                                    EmptyStateView(
+                                        title = stringResource(R.string.filter_without_tags_or_person_empty_title),
+                                        subtitle = stringResource(R.string.filter_without_tags_or_person_empty_subtitle),
+                                        illustration = EmptyStateIllustration.SEARCH,
+                                        actionLabel = stringResource(R.string.filter_show_all),
+                                        onAction = { viewModel.setShowWithoutTagsOrPerson(false) },
+                                        actionFocusRequester = firstItemFocusRequester
+                                    )
+                                } else {
+                                    EmptyStateView(
+                                        title = stringResource(R.string.no_items_for_person),
+                                        subtitle = stringResource(R.string.no_items_for_person_subtitle),
+                                        icon = Icons.Outlined.Person,
+                                        illustration = EmptyStateIllustration.PEOPLE,
+                                        guidanceText = stringResource(R.string.empty_guidance_person_detail),
+                                        actionLabel = stringResource(R.string.refresh),
+                                        onAction = { selectedPerson?.let { viewModel.refreshPersonContent(it) } },
+                                        actionFocusRequester = firstItemFocusRequester
+                                    )
+                                }
+                            }
+                        } else {
+                            val activePerson = selectedPerson
+                            val detailScrollKey = "person_detail:${activePerson?.name}"
+                            key(detailScrollKey) {
+                                val detailGridState = rememberPersistedLazyGridState(viewModel, detailScrollKey)
+                                GalleryContentGrid(
+                                    subfolders = emptyList(),
+                                    mediaList = mediaList,
+                                    viewModel = viewModel,
+                                    onFolderClick = {},
+                                    onMediaClick = { media ->
+                                        viewModel.selectMedia(media, mediaList)
+                                    },
+                                    state = detailGridState,
+                                    firstItemFocusRequester = firstItemFocusRequester,
+                                    modifier = Modifier.weight(1f).fillMaxWidth()
+                                )
+                            }
                         }
                     }
                 }
