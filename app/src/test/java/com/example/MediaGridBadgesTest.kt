@@ -17,6 +17,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.ApiFace
 import com.example.data.ApiMedia
 import com.example.data.ApiMediaMetadata
 import com.example.data.PreferencesManager
@@ -60,6 +61,43 @@ class MediaGridBadgesTest {
         assertFalse(emptyKeywords.hasTags)
         assertFalse(blankKeywords.hasTags)
         assertTrue(tagged.hasTags)
+    }
+
+    @Test
+    fun `isWithoutTagsOrPerson matches only items with neither tags nor named person`() {
+        val neither = ApiMedia(id = 1, name = "none.jpg", metadata = null)
+        val blankOnly = ApiMedia(
+            id = 2,
+            name = "blank.jpg",
+            metadata = ApiMediaMetadata(
+                keywords = listOf("  "),
+                faces = listOf(ApiFace(name = "  "), ApiFace(name = null))
+            )
+        )
+        val tagsOnly = ApiMedia(
+            id = 3,
+            name = "tags.jpg",
+            metadata = ApiMediaMetadata(keywords = listOf("Vacation"))
+        )
+        val personOnly = ApiMedia(
+            id = 4,
+            name = "person.jpg",
+            metadata = ApiMediaMetadata(faces = listOf(ApiFace(name = "Alice")))
+        )
+        val both = ApiMedia(
+            id = 5,
+            name = "both.jpg",
+            metadata = ApiMediaMetadata(
+                keywords = listOf("Vacation"),
+                faces = listOf(ApiFace(name = "Alice"))
+            )
+        )
+
+        assertTrue(neither.isWithoutTagsOrPerson)
+        assertTrue(blankOnly.isWithoutTagsOrPerson)
+        assertFalse(tagsOnly.isWithoutTagsOrPerson)
+        assertFalse(personOnly.isWithoutTagsOrPerson)
+        assertFalse(both.isWithoutTagsOrPerson)
     }
 
     @Test

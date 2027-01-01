@@ -18,7 +18,6 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -53,8 +52,6 @@ fun GalleryContentGrid(
     val spacing by viewModel.spacing.collectAsState()
     val itemsPerRowPortrait by viewModel.itemsPerRowPortrait.collectAsState()
     val itemsPerRowLandscape by viewModel.itemsPerRowLandscape.collectAsState()
-    val isLandscape = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-    val preferredItemsPerRow = if (isLandscape) itemsPerRowLandscape else itemsPerRowPortrait
     val cornerRadius by viewModel.cornerRadius.collectAsState()
     val showCount by viewModel.showDirectoryItemCount.collectAsState()
     val showTagBadge by viewModel.showTagBadge.collectAsState()
@@ -139,6 +136,8 @@ fun GalleryContentGrid(
     }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val isLandscape = maxWidth > maxHeight
+        val preferredItemsPerRow = (if (isLandscape) itemsPerRowLandscape else itemsPerRowPortrait).coerceAtLeast(1)
         val tvMetrics = remember(isTv, maxWidth, itemsPerRowLandscape, spacingDp) {
             if (isTv) {
                 calculateTvGalleryLayoutMetrics(

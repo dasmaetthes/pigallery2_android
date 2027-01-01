@@ -32,7 +32,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -64,8 +63,6 @@ fun AlbumsTabContent(
 
     val itemsPerRowPortrait by viewModel.itemsPerRowPortrait.collectAsState()
     val itemsPerRowLandscape by viewModel.itemsPerRowLandscape.collectAsState()
-    val isLandscape = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-    val itemsPerRow = if (isLandscape) itemsPerRowLandscape else itemsPerRowPortrait
     val spacing by viewModel.spacing.collectAsState()
     val cornerRadius by viewModel.cornerRadius.collectAsState()
     val aspectRatio by viewModel.aspectRatio.collectAsState()
@@ -317,35 +314,42 @@ fun AlbumsTabContent(
                                     }
                                 }
 
-                                LazyVerticalGrid(
-                                    state = listGridState,
-                                    columns = GridCells.Fixed(itemsPerRow),
-                                    contentPadding = PaddingValues(if (isTv) 20.dp else 16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(spacingDp),
-                                    horizontalArrangement = Arrangement.spacedBy(spacingDp),
+                                BoxWithConstraints(
                                     modifier = Modifier
                                         .weight(1f)
                                         .fillMaxWidth()
-                                        .focusGroup()
                                 ) {
-                                    items(count = albums.size, key = { index -> "album_${albums[index].name}_${albums[index].id}" }) { index ->
-                                        val album = albums[index]
-                                        val focusModifier = if (index == 0) Modifier.focusRequester(firstItemFocusRequester) else Modifier
-                                        AlbumCard(
-                                            modifier = focusModifier,
-                                            album = album,
-                                            viewModel = viewModel,
-                                            cornerRadius = cornerRadiusDp,
-                                            aspectRatio = aspectRatio
-                                        ) {
-                                            if (listGridState.layoutInfo.totalItemsCount > 0) {
-                                                viewModel.saveScrollPosition(
-                                                    listScrollKey,
-                                                    listGridState.firstVisibleItemIndex,
-                                                    listGridState.firstVisibleItemScrollOffset
-                                                )
+                                    val isLandscape = maxWidth > maxHeight
+                                    val itemsPerRow = (if (isLandscape) itemsPerRowLandscape else itemsPerRowPortrait).coerceAtLeast(1)
+                                    LazyVerticalGrid(
+                                        state = listGridState,
+                                        columns = GridCells.Fixed(itemsPerRow),
+                                        contentPadding = PaddingValues(if (isTv) 20.dp else 16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(spacingDp),
+                                        horizontalArrangement = Arrangement.spacedBy(spacingDp),
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .focusGroup()
+                                    ) {
+                                        items(count = albums.size, key = { index -> "album_${albums[index].name}_${albums[index].id}" }) { index ->
+                                            val album = albums[index]
+                                            val focusModifier = if (index == 0) Modifier.focusRequester(firstItemFocusRequester) else Modifier
+                                            AlbumCard(
+                                                modifier = focusModifier,
+                                                album = album,
+                                                viewModel = viewModel,
+                                                cornerRadius = cornerRadiusDp,
+                                                aspectRatio = aspectRatio
+                                            ) {
+                                                if (listGridState.layoutInfo.totalItemsCount > 0) {
+                                                    viewModel.saveScrollPosition(
+                                                        listScrollKey,
+                                                        listGridState.firstVisibleItemIndex,
+                                                        listGridState.firstVisibleItemScrollOffset
+                                                    )
+                                                }
+                                                viewModel.selectAlbum(album)
                                             }
-                                            viewModel.selectAlbum(album)
                                         }
                                     }
                                 }
@@ -438,8 +442,6 @@ fun PersonsTabContent(
     val personContentState by viewModel.personContentState.collectAsState()
     val itemsPerRowPortrait by viewModel.itemsPerRowPortrait.collectAsState()
     val itemsPerRowLandscape by viewModel.itemsPerRowLandscape.collectAsState()
-    val isLandscape = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-    val itemsPerRow = if (isLandscape) itemsPerRowLandscape else itemsPerRowPortrait
     val spacing by viewModel.spacing.collectAsState()
 
     if (selectedPerson != null) {
@@ -613,38 +615,45 @@ fun PersonsTabContent(
                                     }
                                 }
 
-                                LazyVerticalGrid(
-                                    state = listGridState,
-                                    columns = GridCells.Fixed(itemsPerRow),
+                                BoxWithConstraints(
                                     modifier = Modifier
                                         .weight(1f)
                                         .fillMaxWidth()
-                                        .focusGroup(),
-                                    contentPadding = PaddingValues(if (isTv) 20.dp else 16.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(spacingDp),
-                                    verticalArrangement = Arrangement.spacedBy(spacingDp)
                                 ) {
-                                    items(
-                                        count = persons.size,
-                                        key = { index -> "person_${persons[index].id ?: index}_${persons[index].name}" }
-                                    ) { index ->
-                                        val person = persons[index]
-                                        val focusModifier = if (index == 0) Modifier.focusRequester(firstItemFocusRequester) else Modifier
-                                        PersonItem(
-                                            modifier = focusModifier,
-                                            person = person,
-                                            viewModel = viewModel,
-                                            onClick = {
-                                                if (listGridState.layoutInfo.totalItemsCount > 0) {
-                                                    viewModel.saveScrollPosition(
-                                                        listScrollKey,
-                                                        listGridState.firstVisibleItemIndex,
-                                                        listGridState.firstVisibleItemScrollOffset
-                                                    )
+                                    val isLandscape = maxWidth > maxHeight
+                                    val itemsPerRow = (if (isLandscape) itemsPerRowLandscape else itemsPerRowPortrait).coerceAtLeast(1)
+                                    LazyVerticalGrid(
+                                        state = listGridState,
+                                        columns = GridCells.Fixed(itemsPerRow),
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .focusGroup(),
+                                        contentPadding = PaddingValues(if (isTv) 20.dp else 16.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(spacingDp),
+                                        verticalArrangement = Arrangement.spacedBy(spacingDp)
+                                    ) {
+                                        items(
+                                            count = persons.size,
+                                            key = { index -> "person_${persons[index].id ?: index}_${persons[index].name}" }
+                                        ) { index ->
+                                            val person = persons[index]
+                                            val focusModifier = if (index == 0) Modifier.focusRequester(firstItemFocusRequester) else Modifier
+                                            PersonItem(
+                                                modifier = focusModifier,
+                                                person = person,
+                                                viewModel = viewModel,
+                                                onClick = {
+                                                    if (listGridState.layoutInfo.totalItemsCount > 0) {
+                                                        viewModel.saveScrollPosition(
+                                                            listScrollKey,
+                                                            listGridState.firstVisibleItemIndex,
+                                                            listGridState.firstVisibleItemScrollOffset
+                                                        )
+                                                    }
+                                                    viewModel.selectPerson(person)
                                                 }
-                                                viewModel.selectPerson(person)
-                                            }
-                                        )
+                                            )
+                                        }
                                     }
                                 }
                             }

@@ -15,13 +15,55 @@ data class XmpCapabilities(
     val delimiter: String = "|",
     val supportsTags: Boolean = true,
     val supportsRating: Boolean = true,
+    val supportsTitle: Boolean = true,
+    val supportsDescription: Boolean = true,
+    val supportsColorLabel: Boolean = true,
+    val colorLabels: List<String> = XmpEditorHelper.STANDARD_COLOR_LABEL_IDS,
     val supportsBatch: Boolean = true,
     val supportsFaces: Boolean = true,
+    val supportsLocationTags: Boolean = true,
+    val reverseGeocodingEnabled: Boolean = false,
+    val supportsContentTagSuggestions: Boolean = false,
+    val autoTagEnabled: Boolean = false,
+    val autoTagModel: String = "",
+    val autoTagStatus: String = "disabled",
+    val autoTagProblem: String? = null,
     val faceRecognitionEnabled: Boolean = false,
     val faceStatus: String = "disabled",
     val faceProblem: String? = null,
     val maxBatchSize: Int = 100,
     val basePath: String = ""
+)
+
+data class XmpColorLabelDef(
+    val id: String,
+    val colorHex: Long
+)
+
+data class XmpContentTagSuggestion(
+    val tag: String,
+    val label: String = tag,
+    val score: Float = 0f
+)
+
+data class XmpContentTagsResponse(
+    val enabled: Boolean = false,
+    val status: String = "disabled",
+    val problem: String? = null,
+    val model: String = "",
+    val tags: List<String> = emptyList(),
+    val items: List<XmpContentTagSuggestion> = emptyList()
+)
+
+data class XmpLocationTagsResponse(
+    val tags: List<String> = emptyList(),
+    val place: String = "",
+    val city: String = "",
+    val state: String = "",
+    val country: String = "",
+    val source: String = "none",
+    val hasCoordinates: Boolean = false,
+    val reverseGeocodingEnabled: Boolean = false
 )
 
 data class XmpFaceRegion(
@@ -77,7 +119,18 @@ data class XmpPhotoMetadata(
     val conflictStatus: String? = null,
     val tags: List<String> = emptyList(),
     val rating: Int = 0,
+    val title: String = "",
+    val description: String = "",
+    val label: String = "",
+    val colorLabels: List<String> = XmpEditorHelper.STANDARD_COLOR_LABEL_IDS,
     val folderTags: List<String> = emptyList(),
+    val locationTags: List<String> = emptyList(),
+    val locationSource: String = "none",
+    val hasGpsCoordinates: Boolean = false,
+    val locationNeedsReverseGeocode: Boolean = false,
+    val reverseGeocodingEnabled: Boolean = false,
+    val autoTagEnabled: Boolean = false,
+    val autoTagModel: String = "",
     val faces: XmpPhotoFaces = XmpPhotoFaces(),
     val reloadGalleryAfterSave: Boolean = false
 )
@@ -87,6 +140,9 @@ data class XmpSaveResult(
     val dbSynced: Boolean = false,
     val tags: List<String> = emptyList(),
     val rating: Int = 0,
+    val title: String? = null,
+    val description: String? = null,
+    val label: String? = null,
     val faces: XmpPhotoFaces? = null,
     val reloadGalleryAfterSave: Boolean = false,
     val error: String? = null
@@ -110,7 +166,10 @@ data class XmpBatchItemResult(
     val saved: Boolean,
     val error: String? = null,
     val tags: List<String>? = null,
-    val rating: Int? = null
+    val rating: Int? = null,
+    val title: String? = null,
+    val description: String? = null,
+    val label: String? = null
 )
 
 data class XmpBatchResult(
@@ -212,6 +271,190 @@ data class XmpCleanupFaceDbResult(
 )
 
 object XmpEditorHelper {
+
+    val STANDARD_COLOR_LABELS: List<XmpColorLabelDef> = listOf(
+        XmpColorLabelDef(id = "Red", colorHex = 0xFFDC3545),
+        XmpColorLabelDef(id = "Yellow", colorHex = 0xFFEAB308),
+        XmpColorLabelDef(id = "Green", colorHex = 0xFF198754),
+        XmpColorLabelDef(id = "Blue", colorHex = 0xFF0D6EFD),
+        XmpColorLabelDef(id = "Purple", colorHex = 0xFF7C3AED)
+    )
+
+    val STANDARD_COLOR_LABEL_IDS: List<String> = STANDARD_COLOR_LABELS.map { it.id }
+
+    private val STANDARD_COLOR_LABEL_MAP: Map<String, String> =
+        STANDARD_COLOR_LABELS.associate { it.id.lowercase() to it.id }
+
+    private val EMPTY_COLOR_LABELS: Set<String> = setOf(
+        "none",
+        "no color",
+        "no-color",
+        "no_color",
+        "nocolor",
+        "no colour",
+        "unlabeled",
+        "unlabelled",
+        "keine farbe",
+        "0"
+    )
+
+    const val MAX_TITLE_LENGTH = 500
+    const val MAX_DESCRIPTION_LENGTH = 4000
+    const val MAX_COLOR_LABEL_LENGTH = 64
+
+    fun normalizeColorLabel(raw: Any?, maxLen: Int = MAX_COLOR_LABEL_LENGTH): String? {
+        if (raw == null) return null
+        val cleaned = raw.toString()
+            .replace(Regex("[\\u0000-\\u001f\\u007f]"), "")
+            .trim()
+        if (cleaned.isEmpty()) return ""
+        val lower = cleaned.lowercase()
+        if (EMPTY_COLOR_LABELS.contains(lower)) return ""
+        STANDARD_COLOR_LABEL_MAP[lower]?.let { return it }
+        return cleaned.take(maxLen)
+    }
+
+    fun sanitizeTitle(raw: String, maxLen: Int = MAX_TITLE_LENGTH): String {
+        return raw
+            .replace(Regex("[\\u0000-\\u001f\\u007f]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(maxLen)
+    }
+
+    fun sanitizeDescription(raw: String, maxLen: Int = MAX_DESCRIPTION_LENGTH): String {
+        return raw
+            .replace(Regex("\\r\\n?"), "\n")
+            .trim()
+            .take(maxLen)
+    }
+
+    fun resolveSuggestedTag(rawTag: String, allTags: List<String>, delimiter: String = "|"): String {
+        val d = delimiter.ifEmpty { "|" }
+        val cleaned = normalizeTag(rawTag, d)
+        if (cleaned.isEmpty()) return ""
+        if (cleaned.contains(d)) return cleaned
+        val lower = cleaned.lowercase()
+        val matches = allTags.filter { known ->
+            known.contains(d) && getTagLeaf(known, d).equals(lower, ignoreCase = true)
+        }
+        return if (matches.size == 1) matches[0] else cleaned
+    }
+
+    /**
+     * Reduces per-item location tag lists to only those tags present on every item
+     * (case-insensitive after resolving unique hierarchical leaves against [allTags]).
+     * Returns an empty list if [perItemTags] is empty or any item has no tags.
+     */
+    fun intersectLocationTags(
+        perItemTags: List<List<String>>,
+        allTags: List<String>,
+        delimiter: String = "|"
+    ): List<String> {
+        if (perItemTags.isEmpty()) return emptyList()
+        var commonOrdered: LinkedHashMap<String, String>? = null
+        for (rawList in perItemTags) {
+            val resolvedMap = LinkedHashMap<String, String>()
+            for (raw in rawList) {
+                val resolved = resolveSuggestedTag(raw, allTags, delimiter)
+                if (resolved.isNotEmpty()) {
+                    val key = resolved.lowercase()
+                    if (!resolvedMap.containsKey(key)) {
+                        resolvedMap[key] = resolved
+                    }
+                }
+            }
+            if (resolvedMap.isEmpty()) return emptyList()
+            val prev = commonOrdered
+            commonOrdered = if (prev == null) {
+                resolvedMap
+            } else {
+                val next = LinkedHashMap<String, String>()
+                prev.forEach { (key, value) ->
+                    if (resolvedMap.containsKey(key)) {
+                        next[key] = value
+                    }
+                }
+                next
+            }
+            if (commonOrdered.isEmpty()) return emptyList()
+        }
+        return commonOrdered?.values?.toList().orEmpty()
+    }
+
+    /**
+     * Reduces per-item AI content tag suggestions to only those tags present on every item
+     * (case-insensitive after resolving unique hierarchical leaves against [allTags]).
+     * Averages confidence scores across all items and returns an empty list if no tag matches all.
+     */
+    fun intersectContentTagSuggestions(
+        perItemSuggestions: List<List<XmpContentTagSuggestion>>,
+        allTags: List<String>,
+        delimiter: String = "|"
+    ): List<XmpContentTagSuggestion> {
+        if (perItemSuggestions.isEmpty()) return emptyList()
+        val itemCount = perItemSuggestions.size
+        var commonTags: LinkedHashMap<String, XmpContentTagSuggestion>? = null
+        val scoreSums = HashMap<String, Float>()
+        val scoreCounts = HashMap<String, Int>()
+        for (rawList in perItemSuggestions) {
+            val resolvedMap = LinkedHashMap<String, XmpContentTagSuggestion>()
+            for (item in rawList) {
+                val rawTag = item.tag.ifBlank { item.label }
+                val resolved = resolveSuggestedTag(rawTag, allTags, delimiter)
+                if (resolved.isNotEmpty()) {
+                    val key = resolved.lowercase()
+                    val existing = resolvedMap[key]
+                    val safeScore = if (item.score.isFinite()) item.score.coerceIn(0f, 1f) else 0f
+                    if (existing == null || safeScore > existing.score) {
+                        resolvedMap[key] = XmpContentTagSuggestion(
+                            tag = resolved,
+                            label = resolved,
+                            score = safeScore
+                        )
+                    }
+                }
+            }
+            if (resolvedMap.isEmpty()) return emptyList()
+            val prev = commonTags
+            commonTags = if (prev == null) {
+                resolvedMap.forEach { (key, entry) ->
+                    if (entry.score > 0f) {
+                        scoreSums[key] = entry.score
+                        scoreCounts[key] = 1
+                    }
+                }
+                resolvedMap
+            } else {
+                val next = LinkedHashMap<String, XmpContentTagSuggestion>()
+                prev.forEach { (key, entry) ->
+                    val other = resolvedMap[key] ?: return@forEach
+                    next[key] = entry
+                    if (other.score > 0f) {
+                        scoreSums[key] = (scoreSums[key] ?: 0f) + other.score
+                        scoreCounts[key] = (scoreCounts[key] ?: 0) + 1
+                    }
+                }
+                next
+            }
+            if (commonTags.isEmpty()) return emptyList()
+        }
+        val finalTags = commonTags ?: return emptyList()
+        return finalTags.entries.map { (key, entry) ->
+            val cnt = scoreCounts[key] ?: 0
+            val avgScore = if (cnt == itemCount && cnt > 0) {
+                ((scoreSums[key] ?: 0f) / cnt).coerceIn(0f, 1f)
+            } else if (cnt > 0) {
+                ((scoreSums[key] ?: 0f) / cnt).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            entry.copy(score = avgScore)
+        }.sortedWith(
+            compareByDescending<XmpContentTagSuggestion> { it.score }
+                .thenBy { it.tag.lowercase() }
+        )
+    }
 
     fun buildRelativeMediaPath(media: ApiMedia, fallbackDirectoryPath: String = ""): String {
         val rawDir = media.parentPath?.takeIf { it.isNotBlank() } ?: fallbackDirectoryPath
@@ -456,6 +699,12 @@ object XmpEditorHelper {
             else -> false
         }
 
+        val colorLabels = (map["colorLabels"] as? List<*>)
+            ?.mapNotNull { normalizeColorLabel(it)?.takeIf { s -> s.isNotEmpty() } }
+            ?.distinct()
+            ?.takeIf { it.isNotEmpty() }
+            ?: STANDARD_COLOR_LABEL_IDS
+
         return XmpCapabilities(
             installed = true,
             name = name.ifBlank { "PiGallery2XMPEditor" },
@@ -467,8 +716,19 @@ object XmpEditorHelper {
             delimiter = map["delimiter"]?.toString()?.takeIf { it.isNotEmpty() } ?: "|",
             supportsTags = (map["supportsTags"] as? Boolean) ?: true,
             supportsRating = (map["supportsRating"] as? Boolean) ?: true,
+            supportsTitle = (map["supportsTitle"] as? Boolean) ?: true,
+            supportsDescription = (map["supportsDescription"] as? Boolean) ?: true,
+            supportsColorLabel = (map["supportsColorLabel"] as? Boolean) ?: true,
+            colorLabels = colorLabels,
             supportsBatch = (map["supportsBatch"] as? Boolean) ?: true,
             supportsFaces = (map["supportsFaces"] as? Boolean) ?: true,
+            supportsLocationTags = (map["supportsLocationTags"] as? Boolean) ?: true,
+            reverseGeocodingEnabled = (map["reverseGeocodingEnabled"] as? Boolean) ?: false,
+            supportsContentTagSuggestions = (map["supportsContentTagSuggestions"] as? Boolean) ?: false,
+            autoTagEnabled = (map["autoTagEnabled"] as? Boolean) ?: false,
+            autoTagModel = map["autoTagModel"]?.toString().orEmpty(),
+            autoTagStatus = map["autoTagStatus"]?.toString().orEmpty().ifBlank { "disabled" },
+            autoTagProblem = map["autoTagProblem"]?.toString()?.takeIf { it.isNotBlank() },
             faceRecognitionEnabled = (map["faceRecognitionEnabled"] as? Boolean) ?: false,
             faceStatus = map["faceStatus"]?.toString().orEmpty().ifBlank { "disabled" },
             faceProblem = map["faceProblem"]?.toString()?.takeIf { it.isNotBlank() },
@@ -546,6 +806,12 @@ object XmpEditorHelper {
     fun parsePhotoMetadata(relativePath: String, map: Map<*, *>): XmpPhotoMetadata {
         val tags = (map["tags"] as? List<*>)?.mapNotNull { it?.toString()?.takeIf { s -> s.isNotBlank() } } ?: emptyList()
         val folderTags = (map["folderTags"] as? List<*>)?.mapNotNull { it?.toString()?.takeIf { s -> s.isNotBlank() } } ?: emptyList()
+        val locationTags = (map["locationTags"] as? List<*>)?.mapNotNull { it?.toString()?.takeIf { s -> s.isNotBlank() } } ?: emptyList()
+        val colorLabels = (map["colorLabels"] as? List<*>)
+            ?.mapNotNull { normalizeColorLabel(it)?.takeIf { s -> s.isNotEmpty() } }
+            ?.distinct()
+            ?.takeIf { it.isNotEmpty() }
+            ?: STANDARD_COLOR_LABEL_IDS
         val resolvedPath = PiGalleryApi.cleanServerPath(
             map["relativePath"]?.toString()?.takeIf { it.isNotBlank() } ?: relativePath
         )
@@ -559,9 +825,68 @@ object XmpEditorHelper {
             conflictStatus = map["conflictStatus"]?.toString()?.takeIf { it.isNotBlank() },
             tags = tags,
             rating = ((map["rating"] as? Number)?.toInt() ?: 0).coerceIn(0, 5),
+            title = map["title"]?.toString()?.let { sanitizeTitle(it) }.orEmpty(),
+            description = map["description"]?.toString()?.let { sanitizeDescription(it) }.orEmpty(),
+            label = normalizeColorLabel(map["label"]).orEmpty(),
+            colorLabels = colorLabels,
             folderTags = folderTags,
+            locationTags = locationTags,
+            locationSource = map["locationSource"]?.toString().orEmpty().ifBlank { "none" },
+            hasGpsCoordinates = (map["hasGpsCoordinates"] as? Boolean) ?: false,
+            locationNeedsReverseGeocode = (map["locationNeedsReverseGeocode"] as? Boolean) ?: false,
+            reverseGeocodingEnabled = (map["reverseGeocodingEnabled"] as? Boolean) ?: false,
+            autoTagEnabled = (map["autoTagEnabled"] as? Boolean) ?: false,
+            autoTagModel = map["autoTagModel"]?.toString().orEmpty(),
             faces = parsePhotoFaces(map["faces"] as? Map<*, *>),
             reloadGalleryAfterSave = (map["reloadGalleryAfterSave"] as? Boolean) ?: false
+        )
+    }
+
+    fun parseLocationTagsResponse(map: Map<*, *>): XmpLocationTagsResponse {
+        val tags = (map["tags"] as? List<*>)
+            ?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            ?: emptyList()
+        return XmpLocationTagsResponse(
+            tags = tags,
+            place = map["place"]?.toString().orEmpty(),
+            city = map["city"]?.toString().orEmpty(),
+            state = map["state"]?.toString().orEmpty(),
+            country = map["country"]?.toString().orEmpty(),
+            source = map["source"]?.toString().orEmpty().ifBlank { "none" },
+            hasCoordinates = (map["hasCoordinates"] as? Boolean) ?: false,
+            reverseGeocodingEnabled = (map["reverseGeocodingEnabled"] as? Boolean) ?: false
+        )
+    }
+
+    fun parseContentTagsResponse(map: Map<*, *>): XmpContentTagsResponse {
+        val enabled = (map["enabled"] as? Boolean) ?: false
+        val status = map["status"]?.toString().orEmpty().ifBlank { if (enabled) "ready" else "disabled" }
+        val problem = map["problem"]?.toString()?.takeIf { it.isNotBlank() }
+        val model = map["model"]?.toString().orEmpty()
+        val tags = (map["tags"] as? List<*>)
+            ?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            ?: emptyList()
+        val rawItems = (map["items"] as? List<*>)?.mapNotNull { entry ->
+            val m = entry as? Map<*, *> ?: return@mapNotNull null
+            val tag = (m["tag"] ?: m["label"])?.toString()?.trim().orEmpty()
+            if (tag.isEmpty()) return@mapNotNull null
+            val label = m["label"]?.toString()?.trim().orEmpty().ifEmpty { tag }
+            val rawScore = (m["score"] as? Number)?.toFloat() ?: 0f
+            val score = if (rawScore.isFinite()) rawScore.coerceIn(0f, 1f) else 0f
+            XmpContentTagSuggestion(tag = tag, label = label, score = score)
+        }.orEmpty()
+        val items = if (rawItems.isNotEmpty()) {
+            rawItems
+        } else {
+            tags.map { XmpContentTagSuggestion(tag = it, label = it, score = 0f) }
+        }
+        return XmpContentTagsResponse(
+            enabled = enabled,
+            status = status,
+            problem = problem,
+            model = model,
+            tags = tags,
+            items = items
         )
     }
 

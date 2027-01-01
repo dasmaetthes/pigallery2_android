@@ -39,11 +39,21 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.ApiMedia
+import com.example.data.XmpContentTagSuggestion
 import com.example.data.XmpEditorHelper
+import com.example.data.XmpPhotoMetadata
 import com.example.data.XmpTaxonomy
 import kotlinx.coroutines.launch
+import java.util.Locale
+import java.util.UUID
 
 private enum class BatchRatingMode {
+    KEEP,
+    SET,
+    CLEAR
+}
+
+private enum class BatchFieldMode {
     KEEP,
     SET,
     CLEAR
@@ -94,7 +104,18 @@ fun BatchXmpMetadataEditorDialog(
         mutableStateOf(initialMedia.distinctBy { viewModel.getXmpRelativePath(it) })
     }
     var taxonomy by remember { mutableStateOf(XmpTaxonomy()) }
+    var taxonomyLoaded by remember { mutableStateOf(false) }
     var delimiter by remember { mutableStateOf(viewModel.getXmpDelimiter()) }
+
+    val localeTag = remember { Locale.getDefault().toLanguageTag().ifBlank { "en" } }
+    val locale2 = remember(localeTag) { localeTag.lowercase().take(2).ifBlank { "en" } }
+    val editorClientId = remember { "android-batch-${UUID.randomUUID().toString().take(8)}" }
+    val contentTagReqSeq = remember { intArrayOf(0) }
+    val photoMetaByPath = remember { mutableStateMapOf<String, XmpPhotoMetadata>() }
+    val locationTagsByPath = remember { mutableStateMapOf<String, List<String>>() }
+    val contentTagsByPath = remember { mutableStateMapOf<String, List<XmpContentTagSuggestion>>() }
+    var commonLocationTags by remember { mutableStateOf<List<XmpSuggestedTagItem>>(emptyList()) }
+    var commonContentTags by remember { mutableStateOf<List<XmpSuggestedTagItem>>(emptyList()) }
 
     var addTags by remember { mutableStateOf<List<String>>(emptyList()) }
     var removeTags by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -102,6 +123,12 @@ fun BatchXmpMetadataEditorDialog(
 
     var ratingMode by remember { mutableStateOf(BatchRatingMode.KEEP) }
     var batchRating by remember { mutableStateOf(0) }
+    var labelMode by remember { mutableStateOf(BatchFieldMode.KEEP) }
+    var batchLabel by remember { mutableStateOf("") }
+    var titleMode by remember { mutableStateOf(BatchFieldMode.KEEP) }
+    var batchTitle by remember { mutableStateOf("") }
+    var descriptionMode by remember { mutableStateOf(BatchFieldMode.KEEP) }
+    var batchDescription by remember { mutableStateOf("") }
 
     var isSaving by remember { mutableStateOf(false) }
     var showUnsavedDialog by remember { mutableStateOf(false) }
@@ -212,13 +239,146 @@ fun BatchXmpMetadataEditorDialog(
         XmpEditorHelper.mergeLastFive(lastFivePref, taxonomy.lastFive)
     }
 
-    val hasActionableChanges = addTags.isNotEmpty() || removeTags.isNotEmpty() || ratingMode != BatchRatingMode.KEEP || addTagInput.isNotBlank()
+    val hasActionableChanges = addTags.isNotEmpty() || removeTags.isNotEmpty() ||
+        ratingMode != BatchRatingMode.KEEP ||
+        labelMode != BatchFieldMode.KEEP ||
+        titleMode != BatchFieldMode.KEEP ||
+        descriptionMode != BatchFieldMode.KEEP ||
+        addTagInput.isNotBlank()
+
+    val selectedPaths = remember(selectedItems) {
+        selectedItems.map { viewModel.getXmpRelativePath(it) }
+    }
+    val hasSelectedVideo = remember(selectedItems) {
+        selectedItems.any { it.isVideo }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.loadXmpTaxonomy().onSuccess { tax ->
             taxonomy = tax
             delimiter = tax.delimiter
         }
+        taxonomyLoaded = true
+    }
+
+    // Reduce geotags across all selected items; stop early and hide if intersection becomes empty
+    LaunchedEffect(selectedPaths, taxonomyLoaded, localeTag) {
+        if (!taxonomyLoaded || selectedPaths.isEmpty()) {
+            commonLocationTags = emptyList()
+            return@LaunchedEffect
+        }
+        commonLocationTags = emptyList()
+        val resolvedAllTags = taxonomy.allTags
+        val collected = ArrayList<List<String>>(selectedPaths.size)
+        for (path in selectedPaths) {
+            val itemLocTags = locationTagsByPath[path] ?: run {
+                val meta = photoMetaByPath[path] ?: run {
+                    val metaRes = viewModel.loadXmpPhotoMetadata(path).getOrNull() ?: run {
+                        commonLocationTags = emptyList()
+                        return@LaunchedEffect
+                    }
+                    photoMetaByPath[path] = metaRes
+                    metaRes
+                }
+                var tags = meta.locationTags
+                if (meta.locationNeedsReverseGeocode &&
+                    (meta.reverseGeocodingEnabled || viewModel.isXmpReverseGeocodingEnabled())
+                ) {
+                    val locRes = viewModel.loadXmpLocationTags(path, locale = localeTag).getOrNull()
+                    if (locRes != null && locRes.tags.isNotEmpty()) {
+                        tags = locRes.tags
+                    }
+                }
+                locationTagsByPath[path] = tags
+                tags
+            }
+            if (itemLocTags.isEmpty()) {
+                commonLocationTags = emptyList()
+                return@LaunchedEffect
+            }
+            collected.add(itemLocTags)
+            val runningCommon = XmpEditorHelper.intersectLocationTags(collected, resolvedAllTags, delimiter)
+            if (runningCommon.isEmpty()) {
+                commonLocationTags = emptyList()
+                return@LaunchedEffect
+            }
+        }
+        val finalCommon = XmpEditorHelper.intersectLocationTags(collected, resolvedAllTags, delimiter)
+        commonLocationTags = finalCommon.map { XmpSuggestedTagItem(tag = it, score = 0f) }
+    }
+
+    // Reduce AI content tags across all selected photos; skip if any video is selected or intersection becomes empty
+    LaunchedEffect(selectedPaths, hasSelectedVideo, taxonomyLoaded, localeTag) {
+        if (!taxonomyLoaded || selectedPaths.isEmpty() || hasSelectedVideo) {
+            commonContentTags = emptyList()
+            return@LaunchedEffect
+        }
+        commonContentTags = emptyList()
+        val firstPath = selectedPaths.first()
+        val autoTagEnabled = viewModel.isXmpAutoTagEnabled() || run {
+            val firstMeta = photoMetaByPath[firstPath] ?: run {
+                viewModel.loadXmpPhotoMetadata(firstPath).getOrNull()?.also {
+                    photoMetaByPath[firstPath] = it
+                }
+            }
+            firstMeta?.autoTagEnabled == true
+        }
+        if (!autoTagEnabled) {
+            commonContentTags = emptyList()
+            return@LaunchedEffect
+        }
+        val resolvedAllTags = taxonomy.allTags
+        val collected = ArrayList<List<XmpContentTagSuggestion>>(selectedPaths.size)
+        for (path in selectedPaths) {
+            val cacheKey = "$path::$locale2"
+            val itemSuggestions = contentTagsByPath[cacheKey] ?: run {
+                val reqSeq = ++contentTagReqSeq[0]
+                var res = viewModel.loadXmpContentTags(
+                    relativePath = path,
+                    locale = localeTag,
+                    clientId = editorClientId,
+                    reqSeq = reqSeq
+                )
+                if (res.isSuccess && res.getOrNull()?.status == "superseded") {
+                    if (reqSeq == contentTagReqSeq[0]) {
+                        res = viewModel.loadXmpContentTags(
+                            relativePath = path,
+                            locale = localeTag,
+                            clientId = null,
+                            reqSeq = null
+                        )
+                    } else {
+                        return@LaunchedEffect
+                    }
+                }
+                val contentRes = res.getOrNull() ?: run {
+                    commonContentTags = emptyList()
+                    return@LaunchedEffect
+                }
+                if (!contentRes.enabled ||
+                    contentRes.status == "disabled" ||
+                    contentRes.status == "skipped" ||
+                    contentRes.status == "error"
+                ) {
+                    commonContentTags = emptyList()
+                    return@LaunchedEffect
+                }
+                contentTagsByPath[cacheKey] = contentRes.items
+                contentRes.items
+            }
+            if (itemSuggestions.isEmpty()) {
+                commonContentTags = emptyList()
+                return@LaunchedEffect
+            }
+            collected.add(itemSuggestions)
+            val runningCommon = XmpEditorHelper.intersectContentTagSuggestions(collected, resolvedAllTags, delimiter)
+            if (runningCommon.isEmpty()) {
+                commonContentTags = emptyList()
+                return@LaunchedEffect
+            }
+        }
+        val finalCommon = XmpEditorHelper.intersectContentTagSuggestions(collected, resolvedAllTags, delimiter)
+        commonContentTags = finalCommon.map { XmpSuggestedTagItem(tag = it.tag, score = it.score) }
     }
 
     fun addToAddTags(raw: String) {
@@ -264,7 +424,11 @@ fun BatchXmpMetadataEditorDialog(
             removeTags = effectiveRemoveTags
             addTagInput = ""
         }
-        val effectiveHasChanges = effectiveAddTags.isNotEmpty() || effectiveRemoveTags.isNotEmpty() || ratingMode != BatchRatingMode.KEEP
+        val effectiveHasChanges = effectiveAddTags.isNotEmpty() || effectiveRemoveTags.isNotEmpty() ||
+            ratingMode != BatchRatingMode.KEEP ||
+            labelMode != BatchFieldMode.KEEP ||
+            titleMode != BatchFieldMode.KEEP ||
+            descriptionMode != BatchFieldMode.KEEP
         if (!effectiveHasChanges) {
             errorMessage = context.getString(R.string.xmp_batch_empty_changes)
             return
@@ -281,13 +445,31 @@ fun BatchXmpMetadataEditorDialog(
             BatchRatingMode.SET -> batchRating.coerceIn(1, 5)
             BatchRatingMode.CLEAR -> 0
         }
+        val labelParam: String? = when (labelMode) {
+            BatchFieldMode.KEEP -> null
+            BatchFieldMode.SET -> batchLabel
+            BatchFieldMode.CLEAR -> ""
+        }
+        val titleParam: String? = when (titleMode) {
+            BatchFieldMode.KEEP -> null
+            BatchFieldMode.SET -> XmpEditorHelper.sanitizeTitle(batchTitle)
+            BatchFieldMode.CLEAR -> ""
+        }
+        val descriptionParam: String? = when (descriptionMode) {
+            BatchFieldMode.KEEP -> null
+            BatchFieldMode.SET -> XmpEditorHelper.sanitizeDescription(batchDescription)
+            BatchFieldMode.CLEAR -> ""
+        }
         scope.launch {
             val result = viewModel.saveBatchXmpMetadata(
                 items = relativePaths,
                 addTags = effectiveAddTags,
                 removeTags = effectiveRemoveTags,
                 newlyAdded = effectiveAddTags,
-                rating = ratingParam
+                rating = ratingParam,
+                title = titleParam,
+                description = descriptionParam,
+                label = labelParam
             )
             isSaving = false
             result.onSuccess { res ->
@@ -431,7 +613,7 @@ fun BatchXmpMetadataEditorDialog(
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                val isWide = maxWidth >= 680.dp
+                val isWide = maxWidth >= 680.dp || (maxWidth > maxHeight && maxWidth >= 560.dp)
 
                 val selectionCard: @Composable (Modifier) -> Unit = { mod ->
                     Surface(
@@ -563,11 +745,7 @@ fun BatchXmpMetadataEditorDialog(
                     }
                 }
 
-                val editPane: @Composable (Modifier) -> Unit = { mod ->
-                    Column(
-                        modifier = mod,
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
+                val ratingSection: @Composable () -> Unit = {
                         // Rating section (matching single editor boxed 5-star row)
                         Column {
                             Row(
@@ -629,7 +807,274 @@ fun BatchXmpMetadataEditorDialog(
                                 forceShowClearButton = ratingMode == BatchRatingMode.KEEP
                             )
                         }
+                }
 
+                val colorLabelSection: @Composable () -> Unit = {
+                        // Color label section (keep / set / clear)
+                        Column {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.xmp_color_label),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                if (labelMode == BatchFieldMode.KEEP) {
+                                    Text(
+                                        text = stringResource(R.string.xmp_rating_keep_existing),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                } else {
+                                    TextButton(
+                                        onClick = {
+                                            labelMode = BatchFieldMode.KEEP
+                                            batchLabel = ""
+                                        },
+                                        enabled = !isSaving,
+                                        modifier = Modifier.testTag("batch_xmp_label_keep_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Restore,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = stringResource(R.string.xmp_rating_keep_existing),
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            XmpColorLabelRow(
+                                selectedLabel = if (labelMode == BatchFieldMode.SET) batchLabel else "",
+                                onLabelChange = { next ->
+                                    if (next.isEmpty()) {
+                                        labelMode = BatchFieldMode.CLEAR
+                                        batchLabel = ""
+                                    } else {
+                                        labelMode = BatchFieldMode.SET
+                                        batchLabel = next
+                                    }
+                                },
+                                isModified = labelMode != BatchFieldMode.KEEP,
+                                enabled = !isSaving,
+                                showClearButton = labelMode != BatchFieldMode.CLEAR,
+                                forceShowClearButton = labelMode == BatchFieldMode.KEEP,
+                                testTagPrefix = "batch_xmp_color_label"
+                            )
+                            if (labelMode == BatchFieldMode.CLEAR) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = stringResource(R.string.xmp_batch_clear_color_label),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = XmpUnsavedGreenColor
+                                )
+                            }
+                        }
+                }
+
+                val titleSection: @Composable () -> Unit = {
+                        // Title section (keep / set / clear)
+                        Column {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.xmp_title_label),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    when (titleMode) {
+                                        BatchFieldMode.KEEP -> {
+                                            Text(
+                                                text = stringResource(R.string.xmp_rating_keep_existing),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            TextButton(
+                                                onClick = {
+                                                    titleMode = BatchFieldMode.CLEAR
+                                                    batchTitle = ""
+                                                },
+                                                enabled = !isSaving,
+                                                modifier = Modifier.testTag("batch_xmp_title_clear_button")
+                                            ) {
+                                                Text(
+                                                    text = stringResource(R.string.xmp_batch_clear_field),
+                                                    style = MaterialTheme.typography.labelSmall
+                                                )
+                                            }
+                                        }
+                                        BatchFieldMode.SET, BatchFieldMode.CLEAR -> {
+                                            TextButton(
+                                                onClick = {
+                                                    titleMode = BatchFieldMode.KEEP
+                                                    batchTitle = ""
+                                                },
+                                                enabled = !isSaving,
+                                                modifier = Modifier.testTag("batch_xmp_title_keep_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Restore,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = stringResource(R.string.xmp_rating_keep_existing),
+                                                    style = MaterialTheme.typography.labelSmall
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            OutlinedTextField(
+                                value = if (titleMode == BatchFieldMode.SET) batchTitle else "",
+                                onValueChange = { next ->
+                                    val clipped = next.take(XmpEditorHelper.MAX_TITLE_LENGTH)
+                                    batchTitle = clipped
+                                    titleMode = if (clipped.isNotEmpty()) BatchFieldMode.SET else BatchFieldMode.CLEAR
+                                },
+                                enabled = !isSaving,
+                                singleLine = true,
+                                placeholder = {
+                                    Text(
+                                        text = if (titleMode == BatchFieldMode.CLEAR) {
+                                            stringResource(R.string.xmp_batch_clear_title_label)
+                                        } else {
+                                            stringResource(R.string.xmp_title_placeholder)
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                colors = if (titleMode != BatchFieldMode.KEEP) {
+                                    OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = XmpUnsavedGreenColor,
+                                        unfocusedBorderColor = XmpUnsavedGreenColor
+                                    )
+                                } else {
+                                    OutlinedTextFieldDefaults.colors()
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("batch_xmp_title_input")
+                            )
+                        }
+                }
+
+                val descriptionSection: @Composable () -> Unit = {
+                        // Description section (keep / set / clear)
+                        Column {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.xmp_description_label),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    when (descriptionMode) {
+                                        BatchFieldMode.KEEP -> {
+                                            Text(
+                                                text = stringResource(R.string.xmp_rating_keep_existing),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            TextButton(
+                                                onClick = {
+                                                    descriptionMode = BatchFieldMode.CLEAR
+                                                    batchDescription = ""
+                                                },
+                                                enabled = !isSaving,
+                                                modifier = Modifier.testTag("batch_xmp_description_clear_button")
+                                            ) {
+                                                Text(
+                                                    text = stringResource(R.string.xmp_batch_clear_field),
+                                                    style = MaterialTheme.typography.labelSmall
+                                                )
+                                            }
+                                        }
+                                        BatchFieldMode.SET, BatchFieldMode.CLEAR -> {
+                                            TextButton(
+                                                onClick = {
+                                                    descriptionMode = BatchFieldMode.KEEP
+                                                    batchDescription = ""
+                                                },
+                                                enabled = !isSaving,
+                                                modifier = Modifier.testTag("batch_xmp_description_keep_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Restore,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = stringResource(R.string.xmp_rating_keep_existing),
+                                                    style = MaterialTheme.typography.labelSmall
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            OutlinedTextField(
+                                value = if (descriptionMode == BatchFieldMode.SET) batchDescription else "",
+                                onValueChange = { next ->
+                                    val clipped = next.take(XmpEditorHelper.MAX_DESCRIPTION_LENGTH)
+                                    batchDescription = clipped
+                                    descriptionMode = if (clipped.isNotEmpty()) BatchFieldMode.SET else BatchFieldMode.CLEAR
+                                },
+                                enabled = !isSaving,
+                                singleLine = false,
+                                minLines = 2,
+                                maxLines = 4,
+                                placeholder = {
+                                    Text(
+                                        text = if (descriptionMode == BatchFieldMode.CLEAR) {
+                                            stringResource(R.string.xmp_batch_clear_description_label)
+                                        } else {
+                                            stringResource(R.string.xmp_description_placeholder)
+                                        }
+                                    )
+                                },
+                                colors = if (descriptionMode != BatchFieldMode.KEEP) {
+                                    OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = XmpUnsavedGreenColor,
+                                        unfocusedBorderColor = XmpUnsavedGreenColor
+                                    )
+                                } else {
+                                    OutlinedTextFieldDefaults.colors()
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("batch_xmp_description_input")
+                            )
+                        }
+                }
+
+                val tagsSection: @Composable () -> Unit = {
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         // Tagged persons section (from face metadata; partial persons can be added as a normal tag to all)
                         if (batchPersonEntries.isNotEmpty()) {
                             Column {
@@ -729,6 +1174,46 @@ fun BatchXmpMetadataEditorDialog(
                             )
                         }
 
+                        // Suggested from location (only shown when tags apply to all selected items)
+                        if (commonLocationTags.isNotEmpty()) {
+                            XmpSuggestedTagsSection(
+                                title = stringResource(R.string.xmp_location_tags_label),
+                                items = commonLocationTags,
+                                activeTags = commonActiveTags,
+                                delimiter = delimiter,
+                                enabled = !isSaving,
+                                onToggleTag = { tag ->
+                                    if (commonActiveTags.any { it.equals(tag, ignoreCase = true) }) {
+                                        removeTagEverywhere(tag)
+                                    } else {
+                                        addToAddTags(tag)
+                                    }
+                                },
+                                sectionTestTag = "batch_xmp_location_tags_section",
+                                chipTagPrefix = "batch_xmp_location_tag"
+                            )
+                        }
+
+                        // Suggested from image (only shown when AI tags apply to all selected photos)
+                        if (commonContentTags.isNotEmpty()) {
+                            XmpSuggestedTagsSection(
+                                title = stringResource(R.string.xmp_content_tags_label),
+                                items = commonContentTags,
+                                activeTags = commonActiveTags,
+                                delimiter = delimiter,
+                                enabled = !isSaving,
+                                onToggleTag = { tag ->
+                                    if (commonActiveTags.any { it.equals(tag, ignoreCase = true) }) {
+                                        removeTagEverywhere(tag)
+                                    } else {
+                                        addToAddTags(tag)
+                                    }
+                                },
+                                sectionTestTag = "batch_xmp_content_tags_section",
+                                chipTagPrefix = "batch_xmp_content_tag"
+                            )
+                        }
+
                         // Last 5 quick-toggle tags (matching single editor)
                         XmpLastFiveSection(
                             lastFiveTags = lastFive,
@@ -746,8 +1231,8 @@ fun BatchXmpMetadataEditorDialog(
                 }
 
                 val compactScrollState = rememberScrollState()
-                val wideSelectionScrollState = rememberScrollState()
-                val wideEditScrollState = rememberScrollState()
+                val wideLeftScrollState = rememberScrollState()
+                val wideRightScrollState = rememberScrollState()
                 if (isWide) {
                     Row(
                         modifier = Modifier
@@ -755,17 +1240,35 @@ fun BatchXmpMetadataEditorDialog(
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        selectionCard(
-                            Modifier
-                                .weight(1f)
-                                .verticalScroll(wideSelectionScrollState)
-                        )
-                        editPane(
-                            Modifier
-                                .weight(1.1f)
+                        Column(
+                            modifier = Modifier
+                                .weight(1.05f)
                                 .fillMaxHeight()
-                                .verticalScroll(wideEditScrollState)
+                                .verticalScroll(wideLeftScrollState)
+                                .testTag("batch_xmp_left_column"),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            selectionCard(Modifier.fillMaxWidth())
+                            titleSection()
+                            descriptionSection()
+                            ratingSection()
+                            colorLabelSection()
+                        }
+                        VerticalDivider(
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxHeight()
                         )
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .verticalScroll(wideRightScrollState)
+                                .testTag("batch_xmp_right_column"),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            tagsSection()
+                        }
                     }
                 } else {
                     Column(
@@ -777,7 +1280,11 @@ fun BatchXmpMetadataEditorDialog(
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         selectionCard(Modifier.fillMaxWidth())
-                        editPane(Modifier.fillMaxWidth())
+                        ratingSection()
+                        colorLabelSection()
+                        titleSection()
+                        descriptionSection()
+                        tagsSection()
                     }
                 }
             }

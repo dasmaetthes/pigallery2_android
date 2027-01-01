@@ -5,6 +5,7 @@ import android.view.WindowManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -17,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.*
@@ -39,11 +41,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -756,3 +763,281 @@ internal fun buildPersonAutocompleteOptions(
     }
     return result
 }
+
+@Composable
+private fun colorLabelLocalizedName(labelId: String): String {
+    return when (labelId.lowercase()) {
+        "red" -> stringResource(R.string.xmp_color_label_red)
+        "yellow" -> stringResource(R.string.xmp_color_label_yellow)
+        "green" -> stringResource(R.string.xmp_color_label_green)
+        "blue" -> stringResource(R.string.xmp_color_label_blue)
+        "purple" -> stringResource(R.string.xmp_color_label_purple)
+        else -> labelId
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun XmpColorLabelRow(
+    selectedLabel: String,
+    onLabelChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    isModified: Boolean = false,
+    enabled: Boolean = true,
+    showClearButton: Boolean = true,
+    forceShowClearButton: Boolean = false,
+    testTagPrefix: String = "xmp_color_label"
+) {
+    val normalizedActive = remember(selectedLabel) {
+        XmpEditorHelper.normalizeColorLabel(selectedLabel).orEmpty()
+    }
+    val matchedStandard = remember(normalizedActive) {
+        XmpEditorHelper.STANDARD_COLOR_LABELS.any { it.id.equals(normalizedActive, ignoreCase = true) }
+    }
+    val borderColor = if (isModified) {
+        XmpUnsavedGreenColor
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+    }
+    val borderWidth = if (isModified) 1.5.dp else 1.dp
+    val ringColor = MaterialTheme.colorScheme.onSurface
+
+    FlowRow(
+        modifier = modifier.testTag("${testTagPrefix}_row"),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(borderWidth, borderColor)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            ) {
+                XmpEditorHelper.STANDARD_COLOR_LABELS.forEach { def ->
+                    val isActive = normalizedActive.equals(def.id, ignoreCase = true)
+                    val localizedName = colorLabelLocalizedName(def.id)
+                    val swatchColor = Color(def.colorHex)
+                    val checkTint = if (swatchColor.luminance() > 0.55f) Color.Black else Color.White
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable(
+                                enabled = enabled,
+                                role = Role.RadioButton
+                            ) {
+                                onLabelChange(if (isActive) "" else def.id)
+                            }
+                            .semantics {
+                                contentDescription = localizedName
+                                selected = isActive
+                            }
+                            .testTag("${testTagPrefix}_${def.id}"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(if (isActive) 28.dp else 24.dp)
+                                .then(
+                                    if (isActive) {
+                                        Modifier
+                                            .border(2.dp, ringColor, CircleShape)
+                                            .padding(2.dp)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .clip(CircleShape)
+                                .background(
+                                    if (enabled) swatchColor else swatchColor.copy(alpha = 0.4f)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isActive) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = checkTint,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showClearButton && (normalizedActive.isNotEmpty() || forceShowClearButton) && enabled) {
+            IconButton(
+                onClick = { onLabelChange("") },
+                enabled = enabled && (normalizedActive.isNotEmpty() || forceShowClearButton),
+                modifier = Modifier
+                    .align(Alignment.CenterVertically)
+                    .testTag("${testTagPrefix}_clear")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = stringResource(R.string.xmp_color_label_clear),
+                    tint = if (normalizedActive.isNotEmpty() || forceShowClearButton) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                    },
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+
+        if (normalizedActive.isNotEmpty() && !matchedStandard) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .align(Alignment.CenterVertically)
+                    .testTag("${testTagPrefix}_custom_chip")
+            ) {
+                Text(
+                    text = normalizedActive,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+        }
+    }
+}
+
+data class XmpSuggestedTagItem(
+    val tag: String,
+    val score: Float = 0f
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun XmpSuggestedTagsSection(
+    title: String,
+    items: List<XmpSuggestedTagItem>,
+    activeTags: List<String>,
+    delimiter: String,
+    onToggleTag: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    isLoading: Boolean = false,
+    loadingText: String? = null,
+    emptyText: String? = null,
+    errorText: String? = null,
+    onRetry: (() -> Unit)? = null,
+    enabled: Boolean = true,
+    sectionTestTag: String = "xmp_suggested_tags_section",
+    retryTestTag: String = "xmp_suggested_tags_retry",
+    chipTagPrefix: String = "xmp_suggested_tag"
+) {
+    val showEmpty = items.isEmpty() && !isLoading && errorText.isNullOrBlank() && !emptyText.isNullOrBlank()
+    if (items.isEmpty() && !isLoading && errorText.isNullOrBlank() && !showEmpty) {
+        return
+    }
+
+    Column(modifier = modifier.fillMaxWidth().testTag(sectionTestTag)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            items.forEach { item ->
+                val isActive = activeTags.any { it.equals(item.tag, ignoreCase = true) }
+                val leaf = XmpEditorHelper.getTagLeaf(item.tag, delimiter)
+                val hierarchy = XmpEditorHelper.formatTagHierarchy(item.tag, delimiter)
+                val pct = if (item.score > 0f) (item.score * 100f).roundToInt() else 0
+                val cd = if (pct > 0) "$hierarchy ($pct%)" else hierarchy
+                FilterChip(
+                    selected = isActive,
+                    enabled = enabled,
+                    onClick = { onToggleTag(item.tag) },
+                    label = {
+                        Text(
+                            text = if (pct > 0) "$leaf · $pct%" else leaf,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (isActive) Icons.Default.Check else Icons.Default.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    modifier = Modifier
+                        .semantics { contentDescription = cd }
+                        .testTag("${chipTagPrefix}_$leaf")
+                )
+            }
+
+            if (isLoading) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .align(Alignment.CenterVertically)
+                        .padding(vertical = 4.dp)
+                ) {
+                    CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    if (!loadingText.isNullOrBlank()) {
+                        Text(
+                            text = loadingText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else if (!errorText.isNullOrBlank() && items.isEmpty()) {
+                Text(
+                    text = errorText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.align(Alignment.CenterVertically)
+                )
+                if (onRetry != null) {
+                    IconButton(
+                        onClick = onRetry,
+                        enabled = enabled,
+                        modifier = Modifier
+                            .align(Alignment.CenterVertically)
+                            .testTag(retryTestTag)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = stringResource(R.string.retry),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            } else if (showEmpty && !emptyText.isNullOrBlank()) {
+                Text(
+                    text = emptyText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .align(Alignment.CenterVertically)
+                        .padding(vertical = 4.dp)
+                )
+            }
+        }
+    }
+}
+

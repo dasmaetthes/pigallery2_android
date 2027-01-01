@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
@@ -53,6 +54,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -89,6 +91,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
+import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.max
@@ -173,13 +177,39 @@ fun XmpMetadataEditorDialog(
     // Initial snapshot for dirty tracking
     var initialTags by remember { mutableStateOf<List<String>>(emptyList()) }
     var initialRating by remember { mutableStateOf(0) }
+    var initialTitle by remember { mutableStateOf("") }
+    var initialDescription by remember { mutableStateOf("") }
+    var initialColorLabel by remember { mutableStateOf("") }
     var initialRegions by remember { mutableStateOf<List<XmpFaceRegion>>(emptyList()) }
 
     // Editable state
     var currentTags by remember { mutableStateOf<List<String>>(emptyList()) }
     var newlyAddedTags by remember { mutableStateOf<Set<String>>(emptySet()) }
     var rating by remember { mutableStateOf(0) }
+    var title by remember { mutableStateOf("") }
+    var userEditedTitle by remember { mutableStateOf(false) }
+    var description by remember { mutableStateOf("") }
+    var userEditedDescription by remember { mutableStateOf(false) }
+    var colorLabel by remember { mutableStateOf("") }
+    var userEditedLabel by remember { mutableStateOf(false) }
     var tagInput by remember { mutableStateOf("") }
+
+    // Location & AI image content tag suggestions state
+    val localeTag = remember { Locale.getDefault().toLanguageTag().ifBlank { "en" } }
+    val locale2 = remember(localeTag) { localeTag.lowercase().take(2).ifBlank { "en" } }
+    val editorClientId = remember { "android-${UUID.randomUUID().toString().take(8)}" }
+    val contentTagReqSeq = remember { intArrayOf(0) }
+    val contentTagsCache = remember { mutableStateMapOf<String, List<XmpContentTagSuggestion>>() }
+    var locationTags by remember { mutableStateOf<List<String>>(emptyList()) }
+    var locationLoading by remember { mutableStateOf(false) }
+    var locationNeedsGeocode by remember { mutableStateOf(false) }
+    var autoTagEnabledForPhoto by remember { mutableStateOf(false) }
+    var contentTagItems by remember { mutableStateOf<List<XmpContentTagSuggestion>>(emptyList()) }
+    var contentTagsLoading by remember { mutableStateOf(false) }
+    var contentTagsLoaded by remember { mutableStateOf(false) }
+    var contentTagsError by remember { mutableStateOf<String?>(null) }
+    var contentTagsRetryAttempt by remember { mutableIntStateOf(0) }
+    val activeContentCacheKey = remember(relativePath, locale2) { "$relativePath::$locale2" }
 
     // Faces state
     var facesEnabled by remember { mutableStateOf(faceRecCapEnabled) }
@@ -218,12 +248,51 @@ fun XmpMetadataEditorDialog(
     val hasFaceChanges = remember(regionsModified, dismissedSuggestionIds) {
         regionsModified || dismissedSuggestionIds.isNotEmpty()
     }
-    val hasChanges = remember(currentTags, initialTags, rating, initialRating, hasFaceChanges, tagInput) {
-        currentTags != initialTags || rating != initialRating || hasFaceChanges || tagInput.isNotBlank()
+    val titleChanged = remember(title, initialTitle) {
+        XmpEditorHelper.sanitizeTitle(title) != XmpEditorHelper.sanitizeTitle(initialTitle)
+    }
+    val descriptionChanged = remember(description, initialDescription) {
+        XmpEditorHelper.sanitizeDescription(description) != XmpEditorHelper.sanitizeDescription(initialDescription)
+    }
+    val labelChanged = remember(colorLabel, initialColorLabel) {
+        colorLabel != initialColorLabel
+    }
+    val hasChanges = remember(
+        currentTags, initialTags, rating, initialRating,
+        titleChanged, descriptionChanged, labelChanged,
+        hasFaceChanges, tagInput
+    ) {
+        currentTags != initialTags || rating != initialRating ||
+            titleChanged || descriptionChanged || labelChanged ||
+            hasFaceChanges || tagInput.isNotBlank()
     }
 
     val lastFive = remember(lastFivePref, taxonomy.lastFive) {
         XmpEditorHelper.mergeLastFive(lastFivePref, taxonomy.lastFive)
+    }
+
+    val resolvedLocationSuggestions = remember(locationTags, taxonomy.allTags, delimiter) {
+        val seen = HashSet<String>()
+        buildList {
+            locationTags.forEach { raw ->
+                val resolved = XmpEditorHelper.resolveSuggestedTag(raw, taxonomy.allTags, delimiter)
+                if (resolved.isNotEmpty() && seen.add(resolved.lowercase())) {
+                    add(XmpSuggestedTagItem(tag = resolved, score = 0f))
+                }
+            }
+        }
+    }
+    val resolvedContentSuggestions = remember(contentTagItems, taxonomy.allTags, delimiter) {
+        val seen = HashSet<String>()
+        buildList {
+            contentTagItems.forEach { item ->
+                val raw = item.tag.ifBlank { item.label }
+                val resolved = XmpEditorHelper.resolveSuggestedTag(raw, taxonomy.allTags, delimiter)
+                if (resolved.isNotEmpty() && seen.add(resolved.lowercase())) {
+                    add(XmpSuggestedTagItem(tag = resolved, score = item.score))
+                }
+            }
+        }
     }
 
     LaunchedEffect(relativePath, loadAttempt) {
@@ -244,6 +313,32 @@ fun XmpMetadataEditorDialog(
         newlyAddedTags = emptySet()
         initialRating = 0
         rating = 0
+        val seededTitle = activeMedia.metadata?.title?.let { XmpEditorHelper.sanitizeTitle(it) }.orEmpty()
+        val seededDescription = activeMedia.metadata?.caption?.let { XmpEditorHelper.sanitizeDescription(it) }.orEmpty()
+        initialTitle = seededTitle
+        title = seededTitle
+        userEditedTitle = false
+        initialDescription = seededDescription
+        description = seededDescription
+        userEditedDescription = false
+        initialColorLabel = ""
+        colorLabel = ""
+        userEditedLabel = false
+        locationTags = emptyList()
+        locationLoading = false
+        locationNeedsGeocode = false
+        autoTagEnabledForPhoto = false
+        val cachedContent = contentTagsCache[activeContentCacheKey]
+        if (!isVideo && cachedContent != null) {
+            contentTagItems = cachedContent
+            contentTagsLoaded = true
+        } else {
+            contentTagItems = emptyList()
+            contentTagsLoaded = false
+        }
+        contentTagsLoading = false
+        contentTagsError = null
+        contentTagsRetryAttempt = 0
         initialRegions = emptyList()
         regions = emptyList()
         suggestions = emptyList()
@@ -265,6 +360,16 @@ fun XmpMetadataEditorDialog(
                 currentTags = meta.tags
                 initialRating = meta.rating
                 rating = meta.rating
+                initialTitle = meta.title
+                title = meta.title
+                initialDescription = meta.description
+                description = meta.description
+                initialColorLabel = meta.label
+                colorLabel = meta.label
+                locationTags = meta.locationTags
+                locationNeedsGeocode = meta.locationNeedsReverseGeocode &&
+                    (meta.reverseGeocodingEnabled || viewModel.isXmpReverseGeocodingEnabled())
+                autoTagEnabledForPhoto = !isVideo && (meta.autoTagEnabled || viewModel.isXmpAutoTagEnabled())
                 facesEnabled = meta.faces.enabled || faceRecCapEnabled
                 faceProblem = meta.faces.problem
                 initialRegions = meta.faces.regions
@@ -277,6 +382,89 @@ fun XmpMetadataEditorDialog(
                 loadError = err.localizedMessage ?: err.message ?: "Failed to load metadata"
                 isLoading = false
             }
+        }
+    }
+
+    // Async reverse-geocode location tag suggestions (non-blocking)
+    LaunchedEffect(relativePath, loadAttempt, isLoading, locationNeedsGeocode, localeTag) {
+        if (isLoading || loadError != null || !locationNeedsGeocode) return@LaunchedEffect
+        locationLoading = true
+        val res = viewModel.loadXmpLocationTags(relativePath, locale = localeTag)
+        res.onSuccess { locRes ->
+            if (locRes.tags.isNotEmpty()) {
+                locationTags = locRes.tags
+            }
+        }
+        locationLoading = false
+    }
+
+    // Async AI image content tag suggestions (non-blocking, cached per photo+locale, skipped for videos)
+    val contentErrorFallback = stringResource(R.string.xmp_content_tags_error)
+    val contentSkippedText = stringResource(R.string.xmp_content_tags_skipped)
+    LaunchedEffect(relativePath, loadAttempt, isLoading, autoTagEnabledForPhoto, contentTagsRetryAttempt, localeTag) {
+        if (isLoading || loadError != null || isVideo || !autoTagEnabledForPhoto) return@LaunchedEffect
+        val isManualRetry = contentTagsRetryAttempt > 0
+        if (!isManualRetry) {
+            val cached = contentTagsCache[activeContentCacheKey]
+            if (cached != null) {
+                contentTagItems = cached
+                contentTagsLoaded = true
+                contentTagsLoading = false
+                contentTagsError = null
+                return@LaunchedEffect
+            }
+        }
+        val reqSeq = ++contentTagReqSeq[0]
+        contentTagsLoading = true
+        contentTagsLoaded = false
+        contentTagsError = null
+        var res = viewModel.loadXmpContentTags(
+            relativePath = relativePath,
+            locale = localeTag,
+            clientId = if (isManualRetry) null else editorClientId,
+            reqSeq = if (isManualRetry) null else reqSeq
+        )
+        // If server superseded this request while it is still the latest for the active photo, retry once without clientId/reqSeq
+        if (res.isSuccess && res.getOrNull()?.status == "superseded") {
+            if (reqSeq == contentTagReqSeq[0]) {
+                res = viewModel.loadXmpContentTags(
+                    relativePath = relativePath,
+                    locale = localeTag,
+                    clientId = null,
+                    reqSeq = null
+                )
+            } else {
+                return@LaunchedEffect
+            }
+        }
+        contentTagsLoading = false
+        res.onSuccess { contentRes ->
+            when {
+                !contentRes.enabled || contentRes.status == "disabled" -> {
+                    contentTagItems = emptyList()
+                    contentTagsLoaded = false
+                    contentTagsError = null
+                }
+                contentRes.status == "skipped" -> {
+                    contentTagItems = emptyList()
+                    contentTagsLoaded = false
+                    contentTagsError = contentSkippedText
+                }
+                contentRes.status == "error" -> {
+                    contentTagItems = emptyList()
+                    contentTagsLoaded = false
+                    contentTagsError = contentRes.problem ?: contentErrorFallback
+                }
+                else -> {
+                    contentTagsCache[activeContentCacheKey] = contentRes.items
+                    contentTagItems = contentRes.items
+                    contentTagsLoaded = true
+                    contentTagsError = null
+                }
+            }
+        }.onFailure { err ->
+            contentTagsLoaded = false
+            contentTagsError = err.localizedMessage ?: err.message ?: contentErrorFallback
         }
     }
 
@@ -404,6 +592,12 @@ fun XmpMetadataEditorDialog(
             }
         }
 
+        val cleanTitle = XmpEditorHelper.sanitizeTitle(title)
+        val cleanDescription = XmpEditorHelper.sanitizeDescription(description)
+        val titleToSend = if (titleChanged || userEditedTitle) cleanTitle else null
+        val descriptionToSend = if (descriptionChanged || userEditedDescription) cleanDescription else null
+        val labelToSend = if (labelChanged || userEditedLabel) colorLabel else null
+
         pendingExitAction = null
         isSaving = true
         saveError = null
@@ -414,10 +608,13 @@ fun XmpMetadataEditorDialog(
                 newlyAdded = effectiveNewlyAdded.toList(),
                 rating = rating,
                 faces = if (effectiveRegionsModified) effectiveRegions.map { it.copy(unsaved = false) } else null,
-                dismissFaceIds = dismissedSuggestionIds.toList().takeIf { it.isNotEmpty() }
+                dismissFaceIds = dismissedSuggestionIds.toList().takeIf { it.isNotEmpty() },
+                title = titleToSend,
+                description = descriptionToSend,
+                label = labelToSend
             )
             isSaving = false
-            result.onSuccess {
+            result.onSuccess { saveRes ->
                 val savedRegions = if (effectiveRegionsModified) {
                     effectiveRegions.map { it.copy(unsaved = false) }
                 } else {
@@ -427,6 +624,18 @@ fun XmpMetadataEditorDialog(
                 currentTags = effectiveTags
                 newlyAddedTags = emptySet()
                 initialRating = rating
+                val nextSavedTitle = saveRes.title ?: if (titleToSend != null) cleanTitle else initialTitle
+                val nextSavedDescription = saveRes.description ?: if (descriptionToSend != null) cleanDescription else initialDescription
+                val nextSavedLabel = saveRes.label ?: if (labelToSend != null) colorLabel else initialColorLabel
+                initialTitle = nextSavedTitle
+                title = nextSavedTitle
+                userEditedTitle = false
+                initialDescription = nextSavedDescription
+                description = nextSavedDescription
+                userEditedDescription = false
+                initialColorLabel = nextSavedLabel
+                colorLabel = nextSavedLabel
+                userEditedLabel = false
                 initialRegions = savedRegions
                 regions = savedRegions
                 dismissedSuggestionIds = emptySet()
@@ -768,10 +977,10 @@ fun XmpMetadataEditorDialog(
 
                         else -> {
                             val compactScrollState = rememberScrollState()
-                            val widePreviewScrollState = rememberScrollState()
-                            val wideEditScrollState = rememberScrollState()
+                            val wideLeftScrollState = rememberScrollState()
+                            val wideRightScrollState = rememberScrollState()
                             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                                val isWide = maxWidth >= 680.dp
+                                val isWide = maxWidth >= 680.dp || (maxWidth > maxHeight && maxWidth >= 560.dp)
                                 val isZoomedIn = zoomScale > 1.05f
                                 val thumbUrl = remember(relativePath) {
                                     viewModel.getXmpPreviewUrl(relativePath).ifBlank { viewModel.getThumbnailUrl(activeMedia) }
@@ -927,27 +1136,140 @@ fun XmpMetadataEditorDialog(
                                     )
                                 }
 
-                                val editPane: @Composable (Modifier) -> Unit = { mod ->
-                                    Column(
-                                        modifier = mod,
-                                        verticalArrangement = Arrangement.spacedBy(14.dp)
-                                    ) {
-                                        // Rating section
-                                        Column {
-                                            Text(
-                                                text = stringResource(R.string.xmp_rating_label),
-                                                style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                            Spacer(modifier = Modifier.height(6.dp))
-                                            XmpStarRatingRow(
-                                                rating = rating,
-                                                onRatingChange = { rating = it },
-                                                isModified = rating != initialRating,
-                                                enabled = !isSaving
-                                            )
-                                        }
+                                val ratingSection: @Composable () -> Unit = {
+                                    Column {
+                                        Text(
+                                            text = stringResource(R.string.xmp_rating_label),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        XmpStarRatingRow(
+                                            rating = rating,
+                                            onRatingChange = { rating = it },
+                                            isModified = rating != initialRating,
+                                            enabled = !isSaving
+                                        )
+                                    }
+                                }
 
+                                val colorLabelSection: @Composable () -> Unit = {
+                                    Column {
+                                        Text(
+                                            text = stringResource(R.string.xmp_color_label),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        XmpColorLabelRow(
+                                            selectedLabel = colorLabel,
+                                            onLabelChange = { next ->
+                                                saveError = null
+                                                userEditedLabel = true
+                                                colorLabel = next
+                                            },
+                                            isModified = labelChanged,
+                                            enabled = !isSaving
+                                        )
+                                    }
+                                }
+
+                                val titleSection: @Composable () -> Unit = {
+                                    Column {
+                                        Text(
+                                            text = stringResource(R.string.xmp_title_label),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        OutlinedTextField(
+                                            value = title,
+                                            onValueChange = { next ->
+                                                saveError = null
+                                                userEditedTitle = true
+                                                title = next.take(XmpEditorHelper.MAX_TITLE_LENGTH)
+                                            },
+                                            enabled = !isSaving,
+                                            singleLine = true,
+                                            placeholder = {
+                                                Text(
+                                                    text = stringResource(R.string.xmp_title_placeholder),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            },
+                                            trailingIcon = {
+                                                if (title.isNotEmpty() && !isSaving) {
+                                                    IconButton(onClick = {
+                                                        saveError = null
+                                                        userEditedTitle = true
+                                                        title = ""
+                                                    }) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Close,
+                                                            contentDescription = stringResource(R.string.cancel),
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                }
+                                            },
+                                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                                            colors = if (titleChanged) {
+                                                OutlinedTextFieldDefaults.colors(
+                                                    focusedBorderColor = XmpUnsavedGreenColor,
+                                                    unfocusedBorderColor = XmpUnsavedGreenColor
+                                                )
+                                            } else {
+                                                OutlinedTextFieldDefaults.colors()
+                                            },
+                                            shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("xmp_title_input")
+                                        )
+                                    }
+                                }
+
+                                val descriptionSection: @Composable () -> Unit = {
+                                    Column {
+                                        Text(
+                                            text = stringResource(R.string.xmp_description_label),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        OutlinedTextField(
+                                            value = description,
+                                            onValueChange = { next ->
+                                                saveError = null
+                                                userEditedDescription = true
+                                                description = next.take(XmpEditorHelper.MAX_DESCRIPTION_LENGTH)
+                                            },
+                                            enabled = !isSaving,
+                                            singleLine = false,
+                                            minLines = 2,
+                                            maxLines = 5,
+                                            placeholder = {
+                                                Text(stringResource(R.string.xmp_description_placeholder))
+                                            },
+                                            colors = if (descriptionChanged) {
+                                                OutlinedTextFieldDefaults.colors(
+                                                    focusedBorderColor = XmpUnsavedGreenColor,
+                                                    unfocusedBorderColor = XmpUnsavedGreenColor
+                                                )
+                                            } else {
+                                                OutlinedTextFieldDefaults.colors()
+                                            },
+                                            shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("xmp_description_input")
+                                        )
+                                    }
+                                }
+
+                                val tagsSection: @Composable () -> Unit = {
+                                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                                         // Assigned tags
                                         Column {
                                             Text(
@@ -997,6 +1319,57 @@ fun XmpMetadataEditorDialog(
                                             )
                                         }
 
+                                        // Suggested from location (geotags)
+                                        XmpSuggestedTagsSection(
+                                            title = stringResource(R.string.xmp_location_tags_label),
+                                            items = resolvedLocationSuggestions,
+                                            activeTags = currentTags,
+                                            delimiter = delimiter,
+                                            isLoading = locationLoading,
+                                            loadingText = stringResource(R.string.xmp_location_tags_loading),
+                                            enabled = !isSaving,
+                                            onToggleTag = { tag ->
+                                                if (currentTags.any { it.equals(tag, ignoreCase = true) }) {
+                                                    removeTag(tag)
+                                                } else {
+                                                    addTag(tag)
+                                                }
+                                            },
+                                            sectionTestTag = "xmp_location_tags_section",
+                                            chipTagPrefix = "xmp_location_tag"
+                                        )
+
+                                        // Suggested from image (AI content tags, excluding people and videos)
+                                        if (!isVideo && (autoTagEnabledForPhoto || resolvedContentSuggestions.isNotEmpty() || contentTagsLoading || !contentTagsError.isNullOrBlank())) {
+                                            XmpSuggestedTagsSection(
+                                                title = stringResource(R.string.xmp_content_tags_label),
+                                                items = resolvedContentSuggestions,
+                                                activeTags = currentTags,
+                                                delimiter = delimiter,
+                                                isLoading = contentTagsLoading,
+                                                loadingText = stringResource(R.string.xmp_content_tags_loading),
+                                                emptyText = if (contentTagsLoaded && autoTagEnabledForPhoto) {
+                                                    stringResource(R.string.xmp_content_tags_empty)
+                                                } else null,
+                                                errorText = contentTagsError,
+                                                onRetry = {
+                                                    contentTagsCache.remove(activeContentCacheKey)
+                                                    contentTagsRetryAttempt++
+                                                },
+                                                enabled = !isSaving,
+                                                onToggleTag = { tag ->
+                                                    if (currentTags.any { it.equals(tag, ignoreCase = true) }) {
+                                                        removeTag(tag)
+                                                    } else {
+                                                        addTag(tag)
+                                                    }
+                                                },
+                                                sectionTestTag = "xmp_content_tags_section",
+                                                retryTestTag = "xmp_content_tags_retry",
+                                                chipTagPrefix = "xmp_content_tag"
+                                            )
+                                        }
+
                                         // Last 5 quick-toggle tags
                                         XmpLastFiveSection(
                                             lastFiveTags = lastFive,
@@ -1020,18 +1393,35 @@ fun XmpMetadataEditorDialog(
                                             .padding(horizontal = 16.dp, vertical = 12.dp),
                                         horizontalArrangement = Arrangement.spacedBy(16.dp)
                                     ) {
-                                        previewPane(
-                                            Modifier
-                                                .weight(1.1f)
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1.05f)
                                                 .fillMaxHeight()
-                                                .verticalScroll(widePreviewScrollState)
+                                                .verticalScroll(wideLeftScrollState)
+                                                .testTag("xmp_editor_left_column"),
+                                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                                        ) {
+                                            previewPane(Modifier.fillMaxWidth())
+                                            titleSection()
+                                            descriptionSection()
+                                            ratingSection()
+                                            colorLabelSection()
+                                        }
+                                        VerticalDivider(
+                                            thickness = 0.5.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                            modifier = Modifier.fillMaxHeight()
                                         )
-                                        editPane(
-                                            Modifier
+                                        Column(
+                                            modifier = Modifier
                                                 .weight(1f)
                                                 .fillMaxHeight()
-                                                .verticalScroll(wideEditScrollState)
-                                        )
+                                                .verticalScroll(wideRightScrollState)
+                                                .testTag("xmp_editor_right_column"),
+                                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                                        ) {
+                                            tagsSection()
+                                        }
                                     }
                                 } else {
                                     Column(
@@ -1043,7 +1433,11 @@ fun XmpMetadataEditorDialog(
                                         verticalArrangement = Arrangement.spacedBy(14.dp)
                                     ) {
                                         previewPane(Modifier.fillMaxWidth())
-                                        editPane(Modifier.fillMaxWidth())
+                                        ratingSection()
+                                        colorLabelSection()
+                                        titleSection()
+                                        descriptionSection()
+                                        tagsSection()
                                     }
                                 }
                             }

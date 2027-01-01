@@ -717,4 +717,26 @@
     <string name="filter_without_tags_or_person_empty_subtitle">No items without tags or person in this view.</string>
     <string name="filter_show_all">Show all</string>
     <string name="face_review_fullscreen_cd">Show fullscreen</string>
+    <string name="xmp_title_label">Title</string>
+    <string name="xmp_title_placeholder">Add a title…</string>
+    <string name="xmp_description_label">Description</string>
+    <string name="xmp_description_placeholder">Add a description or caption…</string>
+    <string name="xmp_color_label">Color label</string>
+    <string name="xmp_color_label_clear">Clear color label</string>
+    <string name="xmp_color_label_red">Red</string>
+    <string name="xmp_color_label_yellow">Yellow</string>
+    <string name="xmp_color_label_green">Green</string>
+    <string name="xmp_color_label_blue">Blue</string>
+    <string name="xmp_color_label_purple">Purple</string>
+    <string name="xmp_location_tags_label">Suggested from location</string>
+    <string name="xmp_location_tags_loading">Looking up place name…</string>
+    <string name="xmp_content_tags_label">Suggested from image</string>
+    <string name="xmp_content_tags_loading">Analyzing image…</string>
+    <string name="xmp_content_tags_empty">No matching suggestions</string>
+    <string name="xmp_content_tags_error">Failed to analyze image.</string>
+    <string name="xmp_content_tags_skipped">Image skipped by content tagger.</string>
+    <string name="xmp_batch_clear_field">Clear</string>
+    <string name="xmp_batch_clear_title_label">Title will be cleared</string>
+    <string name="xmp_batch_clear_description_label">Description will be cleared</string>
+    <string name="xmp_batch_clear_color_label">Color label will be cleared</string>
 </resources>

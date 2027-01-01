@@ -117,7 +117,7 @@ class XmpEditorApi(
                 base.newBuilder()
                     .dispatcher(heavyDispatcher)
                     .connectionPool(heavyConnectionPool)
-                    .readTimeout(90, TimeUnit.SECONDS)
+                    .readTimeout(120, TimeUnit.SECONDS)
                     .writeTimeout(90, TimeUnit.SECONDS)
                     .build()
                     .also {
@@ -354,6 +354,8 @@ class XmpEditorApi(
         prefs.xmpEditorCanEdit = caps.installed && caps.canEdit
         prefs.xmpEditorMinEditRole = caps.minEditRole
         prefs.xmpEditorFaceRecognitionEnabled = caps.installed && caps.faceRecognitionEnabled
+        prefs.xmpEditorAutoTagEnabled = caps.installed && caps.autoTagEnabled
+        prefs.xmpEditorReverseGeocodingEnabled = caps.installed && caps.reverseGeocodingEnabled
         prefs.xmpEditorBasePath = caps.basePath
         prefs.xmpEditorMaxBatchSize = caps.maxBatchSize
         prefs.xmpEditorDelimiter = caps.delimiter
@@ -400,7 +402,10 @@ class XmpEditorApi(
         newlyAdded: List<String>,
         rating: Int,
         faces: List<XmpFaceRegion>? = null,
-        dismissFaceIds: List<String>? = null
+        dismissFaceIds: List<String>? = null,
+        title: String? = null,
+        description: String? = null,
+        label: String? = null
     ): XmpSaveResult {
         val sanitizedUrl = PiGalleryApi.ensureHttpUrl(serverUrl).trimEnd('/')
         val encoded = XmpEditorHelper.encodeMediaPathSegments(relativePath)
@@ -410,6 +415,15 @@ class XmpEditorApi(
         payload["tags"] = tags
         payload["newlyAdded"] = newlyAdded
         payload["rating"] = rating.coerceIn(0, 5)
+        if (title != null) {
+            payload["title"] = XmpEditorHelper.sanitizeTitle(title)
+        }
+        if (description != null) {
+            payload["description"] = XmpEditorHelper.sanitizeDescription(description)
+        }
+        if (label != null) {
+            payload["label"] = XmpEditorHelper.normalizeColorLabel(label).orEmpty()
+        }
         if (faces != null) {
             payload["faces"] = faces.map { f ->
                 LinkedHashMap<String, Any?>().apply {
@@ -444,16 +458,75 @@ class XmpEditorApi(
         }
         val savedTags = (map["tags"] as? List<*>)?.mapNotNull { it?.toString() } ?: tags
         val savedRating = ((map["rating"] as? Number)?.toInt() ?: rating).coerceIn(0, 5)
+        val savedTitle = if (map.containsKey("title")) {
+            map["title"]?.toString()?.let { XmpEditorHelper.sanitizeTitle(it) }.orEmpty()
+        } else {
+            title?.let { XmpEditorHelper.sanitizeTitle(it) }
+        }
+        val savedDescription = if (map.containsKey("description")) {
+            map["description"]?.toString()?.let { XmpEditorHelper.sanitizeDescription(it) }.orEmpty()
+        } else {
+            description?.let { XmpEditorHelper.sanitizeDescription(it) }
+        }
+        val savedLabel = if (map.containsKey("label")) {
+            XmpEditorHelper.normalizeColorLabel(map["label"]).orEmpty()
+        } else {
+            label?.let { XmpEditorHelper.normalizeColorLabel(it).orEmpty() }
+        }
         val savedFaces = (map["faces"] as? Map<*, *>)?.let { XmpEditorHelper.parsePhotoFaces(it) }
         return XmpSaveResult(
             saved = true,
             dbSynced = (map["dbSynced"] as? Boolean) ?: false,
             tags = savedTags,
             rating = savedRating,
+            title = savedTitle,
+            description = savedDescription,
+            label = savedLabel,
             faces = savedFaces,
             reloadGalleryAfterSave = (map["reloadGalleryAfterSave"] as? Boolean) ?: false,
             error = serverErr
         )
+    }
+
+    fun getLocationTags(
+        serverUrl: String,
+        relativePath: String,
+        cookies: String,
+        apiPrefix: String,
+        locale: String = "en"
+    ): XmpLocationTagsResponse {
+        val sanitizedUrl = PiGalleryApi.ensureHttpUrl(serverUrl).trimEnd('/')
+        val encoded = XmpEditorHelper.encodeMediaPathSegments(relativePath)
+        if (encoded.isEmpty()) throw IOException("Invalid media path.")
+        val safeLocale = URLEncoder.encode(locale.ifBlank { "en" }, "UTF-8")
+        val url = "$sanitizedUrl${resolveBasePath(apiPrefix)}/xmp/location-tags/$encoded?locale=$safeLocale"
+        val map = executeJson(url = url, cookies = cookies, isHeavy = false)
+        return XmpEditorHelper.parseLocationTagsResponse(map)
+    }
+
+    fun getContentTags(
+        serverUrl: String,
+        relativePath: String,
+        cookies: String,
+        apiPrefix: String,
+        locale: String = "en",
+        clientId: String? = null,
+        reqSeq: Int? = null
+    ): XmpContentTagsResponse {
+        val sanitizedUrl = PiGalleryApi.ensureHttpUrl(serverUrl).trimEnd('/')
+        val encoded = XmpEditorHelper.encodeMediaPathSegments(relativePath)
+        if (encoded.isEmpty()) throw IOException("Invalid media path.")
+        val params = ArrayList<String>(3)
+        params.add("locale=${URLEncoder.encode(locale.ifBlank { "en" }, "UTF-8")}")
+        if (!clientId.isNullOrBlank()) {
+            params.add("clientId=${URLEncoder.encode(clientId, "UTF-8")}")
+        }
+        if (reqSeq != null && reqSeq > 0) {
+            params.add("reqSeq=$reqSeq")
+        }
+        val url = "$sanitizedUrl${resolveBasePath(apiPrefix)}/xmp/content-tags/$encoded?${params.joinToString("&")}"
+        val map = executeJson(url = url, cookies = cookies, isHeavy = true)
+        return XmpEditorHelper.parseContentTagsResponse(map)
     }
 
     fun rescanPhotoFaces(
@@ -544,7 +617,10 @@ class XmpEditorApi(
         addTags: List<String>,
         removeTags: List<String>,
         newlyAdded: List<String>,
-        rating: Int? = null
+        rating: Int? = null,
+        title: String? = null,
+        description: String? = null,
+        label: String? = null
     ): XmpBatchResult {
         val sanitizedUrl = PiGalleryApi.ensureHttpUrl(serverUrl).trimEnd('/')
         val url = "$sanitizedUrl${resolveBasePath(apiPrefix)}/xmp/batch"
@@ -564,6 +640,9 @@ class XmpEditorApi(
             if (removeTags.isNotEmpty()) payload["removeTags"] = removeTags
             if (newlyAdded.isNotEmpty()) payload["newlyAdded"] = newlyAdded
             if (rating != null) payload["rating"] = rating.coerceIn(0, 5)
+            if (title != null) payload["title"] = XmpEditorHelper.sanitizeTitle(title)
+            if (description != null) payload["description"] = XmpEditorHelper.sanitizeDescription(description)
+            if (label != null) payload["label"] = XmpEditorHelper.normalizeColorLabel(label).orEmpty()
 
             val map = try {
                 executeJson(
@@ -596,7 +675,16 @@ class XmpEditorApi(
                         saved = (rm["saved"] as? Boolean) ?: false,
                         error = rm["error"]?.toString()?.takeIf { it.isNotBlank() },
                         tags = (rm["tags"] as? List<*>)?.mapNotNull { it?.toString() },
-                        rating = (rm["rating"] as? Number)?.toInt()
+                        rating = (rm["rating"] as? Number)?.toInt(),
+                        title = if (rm.containsKey("title")) {
+                            rm["title"]?.toString()?.let { XmpEditorHelper.sanitizeTitle(it) }.orEmpty()
+                        } else null,
+                        description = if (rm.containsKey("description")) {
+                            rm["description"]?.toString()?.let { XmpEditorHelper.sanitizeDescription(it) }.orEmpty()
+                        } else null,
+                        label = if (rm.containsKey("label")) {
+                            XmpEditorHelper.normalizeColorLabel(rm["label"]).orEmpty()
+                        } else null
                     )
                 )
             }

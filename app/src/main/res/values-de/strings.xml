@@ -717,4 +717,26 @@
     <string name="filter_without_tags_or_person_empty_subtitle">Keine Elemente ohne Tags oder Person in dieser Ansicht.</string>
     <string name="filter_show_all">Alle anzeigen</string>
     <string name="face_review_fullscreen_cd">Im Vollbild anzeigen</string>
+    <string name="xmp_title_label">Titel</string>
+    <string name="xmp_title_placeholder">Titel hinzufügen…</string>
+    <string name="xmp_description_label">Beschreibung</string>
+    <string name="xmp_description_placeholder">Beschreibung hinzufügen…</string>
+    <string name="xmp_color_label">Farbmarkierung</string>
+    <string name="xmp_color_label_clear">Farbmarkierung entfernen</string>
+    <string name="xmp_color_label_red">Rot</string>
+    <string name="xmp_color_label_yellow">Gelb</string>
+    <string name="xmp_color_label_green">Grün</string>
+    <string name="xmp_color_label_blue">Blau</string>
+    <string name="xmp_color_label_purple">Lila</string>
+    <string name="xmp_location_tags_label">Vorschläge vom Aufnahmeort</string>
+    <string name="xmp_location_tags_loading">Ortsname wird gesucht…</string>
+    <string name="xmp_content_tags_label">Vorschläge aus dem Bild</string>
+    <string name="xmp_content_tags_loading">Bild wird analysiert…</string>
+    <string name="xmp_content_tags_empty">Keine passenden Vorschläge</string>
+    <string name="xmp_content_tags_error">Bildanalyse fehlgeschlagen.</string>
+    <string name="xmp_content_tags_skipped">Bild wurde von der Tag-Erkennung übersprungen.</string>
+    <string name="xmp_batch_clear_field">Leeren</string>
+    <string name="xmp_batch_clear_title_label">Titel wird gelöscht</string>
+    <string name="xmp_batch_clear_description_label">Beschreibung wird gelöscht</string>
+    <string name="xmp_batch_clear_color_label">Farbmarkierung wird entfernt</string>
 </resources>

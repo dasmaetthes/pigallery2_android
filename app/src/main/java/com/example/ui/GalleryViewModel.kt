@@ -899,6 +899,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     fun getXmpMaxBatchSize(): Int = prefs.xmpEditorMaxBatchSize.coerceIn(1, 500)
 
+    fun isXmpAutoTagEnabled(): Boolean = prefs.xmpEditorAutoTagEnabled
+
+    fun isXmpReverseGeocodingEnabled(): Boolean = prefs.xmpEditorReverseGeocodingEnabled
+
     private suspend inline fun <T> runXmpSuspendCatching(crossinline block: suspend () -> T): Result<T> {
         return try {
             Result.success(block())
@@ -971,13 +975,58 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
+    suspend fun loadXmpLocationTags(
+        relativePath: String,
+        locale: String = "en"
+    ): Result<com.example.data.XmpLocationTagsResponse> =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            runXmpSuspendCatching {
+                val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
+                executeAuthenticated { activeCookies, activePrefix ->
+                    api.xmpEditorApi.getLocationTags(
+                        serverUrl = server,
+                        relativePath = relativePath,
+                        cookies = activeCookies,
+                        apiPrefix = activePrefix,
+                        locale = locale
+                    )
+                }
+            }
+        }
+
+    suspend fun loadXmpContentTags(
+        relativePath: String,
+        locale: String = "en",
+        clientId: String? = null,
+        reqSeq: Int? = null
+    ): Result<com.example.data.XmpContentTagsResponse> =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            runXmpSuspendCatching {
+                val server = getActiveServerUrl().ifBlank { prefs.serverUrl }
+                executeAuthenticated { activeCookies, activePrefix ->
+                    api.xmpEditorApi.getContentTags(
+                        serverUrl = server,
+                        relativePath = relativePath,
+                        cookies = activeCookies,
+                        apiPrefix = activePrefix,
+                        locale = locale,
+                        clientId = clientId,
+                        reqSeq = reqSeq
+                    )
+                }
+            }
+        }
+
     suspend fun saveXmpPhotoMetadata(
         relativePath: String,
         tags: List<String>,
         newlyAdded: List<String>,
         rating: Int,
         faces: List<com.example.data.XmpFaceRegion>? = null,
-        dismissFaceIds: List<String>? = null
+        dismissFaceIds: List<String>? = null,
+        title: String? = null,
+        description: String? = null,
+        label: String? = null
     ): Result<com.example.data.XmpSaveResult> =
         kotlinx.coroutines.withContext(Dispatchers.IO) {
             runXmpSuspendCatching {
@@ -993,7 +1042,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         newlyAdded = newlyAdded,
                         rating = rating,
                         faces = faces,
-                        dismissFaceIds = dismissFaceIds
+                        dismissFaceIds = dismissFaceIds,
+                        title = title,
+                        description = description,
+                        label = label
                     )
                 }
                 if (!result.saved) {
@@ -1020,7 +1072,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     relativePath = cleanPath,
                     updatedTags = result.tags,
                     updatedFaces = finalFaces,
-                    updatedRating = result.rating
+                    updatedRating = result.rating,
+                    updatedTitle = result.title,
+                    updatedCaption = result.description
                 )
                 // Preserve full image reload for single metadata saves
                 invalidateAndReloadMedia(listOf(cleanPath), evictImageBitmaps = true)
@@ -1029,7 +1083,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     preserveLocalIfUnsynced = !result.dbSynced,
                     fallbackTags = result.tags,
                     fallbackRating = result.rating,
-                    fallbackFaces = finalFaces
+                    fallbackFaces = finalFaces,
+                    fallbackTitle = result.title,
+                    fallbackCaption = result.description
                 )
                 if (facesChanged) {
                     refreshFaceReviewPendingCount(force = true)
@@ -1071,7 +1127,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         addTags: List<String>,
         removeTags: List<String>,
         newlyAdded: List<String>,
-        rating: Int? = null
+        rating: Int? = null,
+        title: String? = null,
+        description: String? = null,
+        label: String? = null
     ): Result<com.example.data.XmpBatchResult> =
         kotlinx.coroutines.withContext(Dispatchers.IO) {
             runXmpSuspendCatching {
@@ -1085,7 +1144,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         addTags = addTags,
                         removeTags = removeTags,
                         newlyAdded = newlyAdded,
-                        rating = rating
+                        rating = rating,
+                        title = title,
+                        description = description,
+                        label = label
                     )
                 }
                 if (result.saved == 0 && result.failed > 0) {
@@ -1111,12 +1173,16 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     val cleanItem = PiGalleryApi.cleanServerPath(itemRes.item)
                     if (cleanItem.isNotEmpty()) {
                         savedPaths.add(cleanItem)
-                        if (itemRes.tags != null || itemRes.rating != null) {
+                        if (itemRes.tags != null || itemRes.rating != null ||
+                            itemRes.title != null || itemRes.description != null
+                        ) {
                             patchLocalMediaMetadata(
                                 relativePath = cleanItem,
                                 updatedTags = itemRes.tags,
                                 updatedFaces = null,
-                                updatedRating = itemRes.rating
+                                updatedRating = itemRes.rating,
+                                updatedTitle = itemRes.title,
+                                updatedCaption = itemRes.description
                             )
                         }
                     }
@@ -1257,7 +1323,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         relativePath: String,
         updatedTags: List<String>?,
         updatedFaces: List<com.example.data.XmpFaceRegion>?,
-        updatedRating: Int? = null
+        updatedRating: Int? = null,
+        updatedTitle: String? = null,
+        updatedCaption: String? = null
     ) {
         val cleanTarget = PiGalleryApi.cleanServerPath(relativePath)
         fun patchMedia(media: ApiMedia): ApiMedia {
@@ -1280,11 +1348,15 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             } else {
                 prevMeta.faces
             }
+            val nextTitle = if (updatedTitle != null) updatedTitle.takeIf { it.isNotEmpty() } else prevMeta.title
+            val nextCaption = if (updatedCaption != null) updatedCaption.takeIf { it.isNotEmpty() } else prevMeta.caption
             return media.copy(
                 metadata = prevMeta.copy(
                     keywords = updatedTags ?: prevMeta.keywords,
                     faces = mappedFaces,
-                    rating = updatedRating ?: prevMeta.rating
+                    rating = updatedRating ?: prevMeta.rating,
+                    title = nextTitle,
+                    caption = nextCaption
                 )
             )
         }
@@ -1508,7 +1580,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         preserveLocalIfUnsynced: Boolean = false,
         fallbackTags: List<String>? = null,
         fallbackRating: Int? = null,
-        fallbackFaces: List<com.example.data.XmpFaceRegion>? = null
+        fallbackFaces: List<com.example.data.XmpFaceRegion>? = null,
+        fallbackTitle: String? = null,
+        fallbackCaption: String? = null
     ) {
         val cleanTarget = PiGalleryApi.cleanServerPath(relativePath)
         val cleanTargetLower = cleanTarget.lowercase()
@@ -1556,11 +1630,15 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                             } else {
                                 prevMeta.faces
                             }
+                            val nextTitle = if (fallbackTitle != null) fallbackTitle.takeIf { it.isNotEmpty() } else prevMeta.title
+                            val nextCaption = if (fallbackCaption != null) fallbackCaption.takeIf { it.isNotEmpty() } else prevMeta.caption
                             withParent.copy(
                                 metadata = prevMeta.copy(
                                     keywords = fallbackTags ?: prevMeta.keywords,
                                     rating = fallbackRating ?: prevMeta.rating,
-                                    faces = mappedFaces
+                                    faces = mappedFaces,
+                                    title = nextTitle,
+                                    caption = nextCaption
                                 )
                             )
                         } else {

@@ -143,7 +143,7 @@ data class ApiMedia(
         get() = metadata?.faces?.any { !it.name.isNullOrBlank() } == true
 
     val isWithoutTagsOrPerson: Boolean
-        get() = !hasTags || !hasPerson
+        get() = !hasTags && !hasPerson
 }
 
 // Album DTO Classes
@@ -194,7 +194,9 @@ data class ApiMediaMetadata(
     val fileSize: Long? = null,
     val isLivePhoto: Boolean? = null,
     val liveVideoPath: String? = null,
-    val rating: Int? = null
+    val rating: Int? = null,
+    val title: String? = null,
+    val caption: String? = null
 )
 
 data class ApiCameraData(
@@ -431,8 +433,11 @@ class PiGalleryApi(private val context: android.content.Context) {
             ?: if (livePhotoObj != null || livePhotoString != null) true else null
 
         val rating = (metaMap["rating"] as? Number ?: metaMap["r"] as? Number)?.toInt()?.coerceIn(0, 5)
+        val title = (metaMap["title"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        val caption = ((metaMap["caption"] as? String) ?: (metaMap["description"] as? String))
+            ?.trim()?.takeIf { it.isNotEmpty() }
 
-        return ApiMediaMetadata(size, creationDate, creationDateOffset, cameraData, keywords, faces, duration, gps, fileSize, isLivePhoto, liveVideoPath, rating)
+        return ApiMediaMetadata(size, creationDate, creationDateOffset, cameraData, keywords, faces, duration, gps, fileSize, isLivePhoto, liveVideoPath, rating, title, caption)
     }
 
     private fun toFiniteDouble(value: Any?): Double? {

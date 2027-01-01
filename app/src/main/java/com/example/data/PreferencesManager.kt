@@ -69,6 +69,8 @@ class PreferencesManager(context: Context) {
         private const val KEY_XMP_EDITOR_DELIMITER = "xmp_editor_delimiter"
         private const val KEY_XMP_EDITOR_USER_PREF = "xmp_editor_user_pref"
         private const val KEY_XMP_EDITOR_LAST_FIVE = "xmp_editor_last_five"
+        private const val KEY_XMP_EDITOR_AUTO_TAG = "xmp_editor_auto_tag"
+        private const val KEY_XMP_EDITOR_REVERSE_GEOCODING = "xmp_editor_reverse_geocoding"
     }
 
     var galleryViewMode: String
@@ -255,6 +257,14 @@ class PreferencesManager(context: Context) {
     var xmpEditorFaceRecognitionEnabled: Boolean
         get() = prefs.getBoolean(KEY_XMP_EDITOR_FACE_RECOGNITION, false)
         set(value) = prefs.edit { putBoolean(KEY_XMP_EDITOR_FACE_RECOGNITION, value) }
+
+    var xmpEditorAutoTagEnabled: Boolean
+        get() = prefs.getBoolean(KEY_XMP_EDITOR_AUTO_TAG, false)
+        set(value) = prefs.edit { putBoolean(KEY_XMP_EDITOR_AUTO_TAG, value) }
+
+    var xmpEditorReverseGeocodingEnabled: Boolean
+        get() = prefs.getBoolean(KEY_XMP_EDITOR_REVERSE_GEOCODING, false)
+        set(value) = prefs.edit { putBoolean(KEY_XMP_EDITOR_REVERSE_GEOCODING, value) }
 
     var xmpEditorBasePath: String
         get() = prefs.getString(KEY_XMP_EDITOR_BASE_PATH, "") ?: ""
@@ -539,6 +549,8 @@ class PreferencesManager(context: Context) {
             remove(KEY_XMP_EDITOR_MAX_BATCH_SIZE)
             remove(KEY_XMP_EDITOR_DELIMITER)
             remove(KEY_XMP_EDITOR_USER_PREF)
+            remove(KEY_XMP_EDITOR_AUTO_TAG)
+            remove(KEY_XMP_EDITOR_REVERSE_GEOCODING)
         }
     }
 

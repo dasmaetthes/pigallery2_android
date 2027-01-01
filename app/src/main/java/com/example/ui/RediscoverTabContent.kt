@@ -24,7 +24,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -47,8 +46,6 @@ fun RediscoverTabContent(
 
     val itemsPerRowPortrait by viewModel.itemsPerRowPortrait.collectAsState()
     val itemsPerRowLandscape by viewModel.itemsPerRowLandscape.collectAsState()
-    val isLandscape = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-    val itemsPerRow = if (isLandscape) itemsPerRowLandscape else itemsPerRowPortrait
     val spacing by viewModel.spacing.collectAsState()
     val cornerRadius by viewModel.cornerRadius.collectAsState()
     val aspectRatio by viewModel.aspectRatio.collectAsState()
@@ -112,12 +109,15 @@ fun RediscoverTabContent(
                     val gridPadding = if (isTv) 20.dp else 16.dp
                     val effectiveSpacing = if (isTv) spacing.dp.coerceAtLeast(10.dp) else spacing.dp
 
-                    LazyVerticalGrid(
-                        state = gridState,
-                        columns = GridCells.Fixed(itemsPerRow),
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .focusGroup(),
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                        val isLandscape = maxWidth > maxHeight
+                        val itemsPerRow = (if (isLandscape) itemsPerRowLandscape else itemsPerRowPortrait).coerceAtLeast(1)
+                        LazyVerticalGrid(
+                            state = gridState,
+                            columns = GridCells.Fixed(itemsPerRow),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .focusGroup(),
                         contentPadding = PaddingValues(gridPadding),
                         verticalArrangement = Arrangement.spacedBy(effectiveSpacing),
                         horizontalArrangement = Arrangement.spacedBy(effectiveSpacing)
@@ -198,6 +198,7 @@ fun RediscoverTabContent(
                                 )
                             }
                         }
+                    }
                     }
                 }
             }

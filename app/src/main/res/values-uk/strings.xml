@@ -717,4 +717,26 @@
     <string name="filter_without_tags_or_person_empty_subtitle">У цьому перегляді немає елементів без тегів або особи.</string>
     <string name="filter_show_all">Показати всі</string>
     <string name="face_review_fullscreen_cd">На весь екран</string>
+    <string name="xmp_title_label">Назва</string>
+    <string name="xmp_title_placeholder">Додайте назву…</string>
+    <string name="xmp_description_label">Опис</string>
+    <string name="xmp_description_placeholder">Додайте опис…</string>
+    <string name="xmp_color_label">Кольорова мітка</string>
+    <string name="xmp_color_label_clear">Прибрати кольорову мітку</string>
+    <string name="xmp_color_label_red">Червоний</string>
+    <string name="xmp_color_label_yellow">Жовтий</string>
+    <string name="xmp_color_label_green">Зелений</string>
+    <string name="xmp_color_label_blue">Синій</string>
+    <string name="xmp_color_label_purple">Фіолетовий</string>
+    <string name="xmp_location_tags_label">Підказки за місцем зйомки</string>
+    <string name="xmp_location_tags_loading">Пошук назви місця…</string>
+    <string name="xmp_content_tags_label">Підказки із зображення</string>
+    <string name="xmp_content_tags_loading">Аналіз зображення…</string>
+    <string name="xmp_content_tags_empty">Відповідних підказок немає</string>
+    <string name="xmp_content_tags_error">Не вдалося проаналізувати зображення.</string>
+    <string name="xmp_content_tags_skipped">Зображення пропущено аналізатором тегів.</string>
+    <string name="xmp_batch_clear_field">Очистити</string>
+    <string name="xmp_batch_clear_title_label">Назву буде очищено</string>
+    <string name="xmp_batch_clear_description_label">Опис буде очищено</string>
+    <string name="xmp_batch_clear_color_label">Кольорову мітку буде прибрано</string>
 </resources>

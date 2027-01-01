@@ -61,6 +61,10 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
+import coil.request.ImageRequest
+import coil.size.Precision
+import coil.size.Scale
 import com.example.R
 import com.example.data.*
 import com.example.ui.theme.ActionAcceptGreen
@@ -68,6 +72,8 @@ import com.example.ui.theme.ActionOnAcceptGreen
 import com.example.ui.theme.actionRejectBorderColor
 import com.example.ui.theme.actionRejectColor
 import com.example.ui.theme.actionRejectContainerColor
+import com.example.util.DeviceUtils
+import com.example.util.rememberTvCapabilities
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.max
@@ -2364,22 +2370,153 @@ private fun FaceReviewFullscreenDialog(
     reloadVersion: Long,
     onDismiss: () -> Unit
 ) {
-    val previewUrl = remember(item.relativePath) {
-        viewModel.getXmpPreviewUrl(item.relativePath, minSize = 1280)
-            .ifBlank { viewModel.getXmpPreviewUrl(item.relativePath) }
+    val context = LocalContext.current
+    val isLegacyOrLowRamTv = remember(context) { DeviceUtils.isLegacyOrLowRamTv(context) }
+    val isTv = rememberTvCapabilities().isTvMode
+    val maxScreenDim = remember(context) {
+        val dm = context.resources.displayMetrics
+        maxOf(dm.widthPixels, dm.heightPixels)
     }
-    val request = rememberAuthenticatedImageRequest(
-        url = previewUrl,
-        cookies = cookies,
-        cacheKey = "face_fullscreen_${item.relativePath}",
-        placeholderMemoryCacheKey = "face_crop_${item.relativePath}",
-        reloadVersion = reloadVersion
-    )
+    val safeMaxDimension = remember(isLegacyOrLowRamTv, isTv, maxScreenDim) {
+        when {
+            isLegacyOrLowRamTv -> minOf(maxScreenDim, 1920).coerceAtLeast(1280)
+            isTv -> minOf(maxScreenDim, 2560).coerceAtLeast(1920)
+            else -> minOf(maxScreenDim * 2, 3840).coerceAtLeast(1920)
+        }
+    }
+
+    val mediaForUrl = remember(item.relativePath, item.fileName) {
+        val clean = PiGalleryApi.cleanServerPath(item.relativePath)
+        val slash = clean.lastIndexOf('/')
+        val parent = if (slash >= 0) clean.substring(0, slash) else ""
+        val name = if (slash >= 0) clean.substring(slash + 1) else clean.ifBlank { item.fileName }
+        ApiMedia(id = null, name = name, metadata = null, parentPath = parent)
+    }
+    val isVideo = remember(item.mediaType, mediaForUrl.isVideo) {
+        item.mediaType.equals("video", ignoreCase = true) || mediaForUrl.isVideo
+    }
+
+    // Step 1: Lower-resolution card preview (reuses exact FaceCropThumbnail cache key for instant display)
+    val thumbnailUrl = remember(item.relativePath, mediaForUrl) {
+        viewModel.getXmpPreviewUrl(item.relativePath).ifBlank { viewModel.getThumbnailUrl(mediaForUrl) }
+    }
+    val thumbnailCacheKey = remember(item.relativePath, reloadVersion) {
+        val baseKey = "face_crop_${item.relativePath}"
+        if (reloadVersion > 0L) "${baseKey}_v${reloadVersion}_s640" else "${baseKey}_s640"
+    }
+    val thumbnailRequest = remember(thumbnailUrl, cookies, thumbnailCacheKey, reloadVersion) {
+        ImageRequest.Builder(context)
+            .data(thumbnailUrl)
+            .crossfade(false)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(if (reloadVersion > 0L) CachePolicy.WRITE_ONLY else CachePolicy.ENABLED)
+            .networkCachePolicy(CachePolicy.ENABLED)
+            .size(640, 640)
+            .scale(Scale.FIT)
+            .apply {
+                memoryCacheKey(thumbnailCacheKey)
+                diskCacheKey(thumbnailCacheKey)
+                if (reloadVersion > 0L) {
+                    setHeader("Cache-Control", "no-cache")
+                }
+                if (cookies.isNotEmpty()) {
+                    addHeader("Cookie", cookies)
+                }
+            }
+            .build()
+    }
+
+    // Step 2: Medium-resolution gallery preload image (same endpoint as normal fullscreen viewer)
+    val preloadUrl = remember(mediaForUrl, isVideo, thumbnailUrl) {
+        if (isVideo) null
+        else viewModel.getPreloadMediaUrl(mediaForUrl)?.takeIf { it.isNotBlank() && it != thumbnailUrl }
+    }
+    val preloadRequest = remember(preloadUrl, cookies, reloadVersion) {
+        if (!preloadUrl.isNullOrBlank()) {
+            ImageRequest.Builder(context)
+                .data(preloadUrl)
+                .memoryCachePolicy(CachePolicy.ENABLED)
+                .diskCachePolicy(if (reloadVersion > 0L) CachePolicy.WRITE_ONLY else CachePolicy.ENABLED)
+                .networkCachePolicy(CachePolicy.ENABLED)
+                .crossfade(150)
+                .apply {
+                    if (reloadVersion > 0L) {
+                        memoryCacheKey("${preloadUrl}_v$reloadVersion")
+                        diskCacheKey("${preloadUrl}_v$reloadVersion")
+                        setHeader("Cache-Control", "no-cache")
+                    }
+                    if (cookies.isNotEmpty()) {
+                        addHeader("Cookie", cookies)
+                    }
+                }
+                .build()
+        } else null
+    }
+
+    // Step 3: Full / HD image (capped safely like normal fullscreen; falls back to XMP 1280 preview if needed)
+    val xmpHdUrl = remember(item.relativePath) {
+        viewModel.getXmpPreviewUrl(item.relativePath, minSize = 1280)
+    }
+    val originalUrl = remember(mediaForUrl, isVideo, xmpHdUrl) {
+        if (isVideo) xmpHdUrl else viewModel.getOriginalMediaUrl(mediaForUrl)
+    }
+
+    var isThumbnailLoaded by remember(item.relativePath, reloadVersion) { mutableStateOf(false) }
+    var isPreloadLoaded by remember(item.relativePath, reloadVersion) { mutableStateOf(false) }
+    var isFullImageLoaded by remember(item.relativePath, reloadVersion) { mutableStateOf(false) }
+    var shouldLoadFullImage by remember(item.relativePath, reloadVersion) { mutableStateOf(reloadVersion > 0L) }
+    var useXmpHdFallback by remember(item.relativePath, reloadVersion) { mutableStateOf(false) }
+
+    val effectiveFullUrl = remember(originalUrl, xmpHdUrl, useXmpHdFallback, isVideo) {
+        if (isVideo || useXmpHdFallback) xmpHdUrl else originalUrl
+    }
+    val fullImageRequest = remember(effectiveFullUrl, cookies, safeMaxDimension, reloadVersion, isVideo, useXmpHdFallback) {
+        if (effectiveFullUrl.isNotBlank()) {
+            val baseKey = if (isVideo || useXmpHdFallback) {
+                "xmp_preview_${item.relativePath}_1280"
+            } else {
+                effectiveFullUrl
+            }
+            ImageRequest.Builder(context)
+                .data(effectiveFullUrl)
+                .size(safeMaxDimension, safeMaxDimension)
+                .precision(Precision.INEXACT)
+                .memoryCachePolicy(CachePolicy.ENABLED)
+                .diskCachePolicy(if (reloadVersion > 0L) CachePolicy.WRITE_ONLY else CachePolicy.ENABLED)
+                .networkCachePolicy(CachePolicy.ENABLED)
+                .crossfade(150)
+                .apply {
+                    if (reloadVersion > 0L) {
+                        memoryCacheKey("${baseKey}_v$reloadVersion")
+                        diskCacheKey("${baseKey}_v$reloadVersion")
+                        setHeader("Cache-Control", "no-cache")
+                    } else if (isVideo || useXmpHdFallback) {
+                        memoryCacheKey(baseKey)
+                        diskCacheKey(baseKey)
+                    }
+                    if (cookies.isNotEmpty()) {
+                        addHeader("Cookie", cookies)
+                    }
+                }
+                .build()
+        } else null
+    }
+
     var showFaceBox by remember(item.id) { mutableStateOf(true) }
     var zoomScale by remember(item.id) { mutableFloatStateOf(1f) }
     var panOffset by remember(item.id) { mutableStateOf(Offset.Zero) }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     var intrinsicSize by remember(item.relativePath) { mutableStateOf<Size?>(null) }
+
+    // Same progressive trigger as MediaViewerDialog: give preload a short grace period before fetching full image
+    LaunchedEffect(item.relativePath, isPreloadLoaded, zoomScale, reloadVersion, preloadRequest) {
+        if (zoomScale > 1f || preloadRequest == null || reloadVersion > 0L || isPreloadLoaded) {
+            shouldLoadFullImage = true
+        } else {
+            delay(800)
+            shouldLoadFullImage = true
+        }
+    }
 
     val cw = containerSize.width.toFloat()
     val ch = containerSize.height.toFloat()
@@ -2452,18 +2589,62 @@ private fun FaceReviewFullscreenDialog(
                             translationY = panOffset.y
                         }
                 ) {
+                    // 1. Low-res baseline (instant from card cache)
                     AsyncImage(
-                        model = request,
+                        model = thumbnailRequest,
                         contentDescription = item.fileName,
                         contentScale = ContentScale.Fit,
                         onSuccess = { state ->
+                            isThumbnailLoaded = true
                             val sz = state.painter.intrinsicSize
-                            if (sz.width > 0f && sz.height > 0f) {
+                            if (intrinsicSize == null && sz.width > 0f && sz.height > 0f) {
                                 intrinsicSize = sz
                             }
                         },
                         modifier = Modifier.fillMaxSize()
                     )
+
+                    // 2. Medium-res preload image on top of thumbnail
+                    if (preloadRequest != null) {
+                        AsyncImage(
+                            model = preloadRequest,
+                            contentDescription = item.fileName,
+                            contentScale = ContentScale.Fit,
+                            onSuccess = { state ->
+                                isPreloadLoaded = true
+                                val sz = state.painter.intrinsicSize
+                                if (sz.width > 0f && sz.height > 0f) {
+                                    intrinsicSize = sz
+                                }
+                            },
+                            onError = {
+                                shouldLoadFullImage = true
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
+                    // 3. Full / HD image on top once preload completes, grace period passes, or user zooms
+                    if (shouldLoadFullImage && fullImageRequest != null) {
+                        AsyncImage(
+                            model = fullImageRequest,
+                            contentDescription = item.fileName,
+                            contentScale = ContentScale.Fit,
+                            onSuccess = { state ->
+                                isFullImageLoaded = true
+                                val sz = state.painter.intrinsicSize
+                                if (sz.width > 0f && sz.height > 0f) {
+                                    intrinsicSize = sz
+                                }
+                            },
+                            onError = {
+                                if (!isVideo && !useXmpHdFallback && xmpHdUrl.isNotBlank() && xmpHdUrl != originalUrl) {
+                                    useXmpHdFallback = true
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                     if (showFaceBox && fitMetrics != null &&
                         item.x.isFinite() && item.y.isFinite() &&
                         item.w.isFinite() && item.h.isFinite() &&
@@ -2485,6 +2666,15 @@ private fun FaceReviewFullscreenDialog(
                             )
                         }
                     }
+                }
+                if (!isThumbnailLoaded && !isPreloadLoaded && !isFullImageLoaded) {
+                    CircularProgressIndicator(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(36.dp),
+                        color = Color.White.copy(alpha = 0.6f),
+                        strokeWidth = 2.dp
+                    )
                 }
             }
 
@@ -2542,11 +2732,11 @@ private fun FaceReviewFullscreenDialog(
                         modifier = Modifier.testTag("face_review_fullscreen_toggle_box")
                     ) {
                         Icon(
-                            imageVector = if (showFaceBox) Icons.Default.CropFree else Icons.Default.HideImage,
+                            imageVector = Icons.Default.Face,
                             contentDescription = stringResource(
                                 if (showFaceBox) R.string.xmp_faces_hide_boxes else R.string.xmp_faces_show_boxes
                             ),
-                            tint = if (showFaceBox) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.78f)
+                            tint = if (showFaceBox) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.72f)
                         )
                     }
                 }
